@@ -1,7 +1,7 @@
 # github-access/teams/demo.yaml
 # Sandbox pilot. Dummy data only: this repository is public.
 product: demo
-description: Pretend product for the access-as-code pilot
+description: Pretend product for the access-as-code pilot (round 2)
 
 # How apply treats this product: additive (add only) or enforce (also remove what is not declared).
 mode: enforce
