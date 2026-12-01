@@ -432,6 +432,42 @@ def raised(before, after):
     return out
 
 
+def membership_only(a, b):
+    """True when two versions of a product file differ only in who is in the teams (members and people)."""
+    def strip(d):
+        d = json.loads(json.dumps(d))
+        d.pop("people", None)
+        for t in (d.get("teams") or {}).values():
+            t.pop("members", None)
+        return d
+    return strip(a) == strip(b)
+
+
+def automatic(products, other, before, files, has_reason, gaining, pr, asked_by, pushers):
+    """Why this change needs no reviewer, or "" when it does. Low risk only:
+    - it changes only who is in the teams of existing product files, nothing else in the repository, and
+    - nobody's access goes up (people removed, someone leaving), or
+    - a product admin adds other people at Write or lower: never themselves, never Maintain or Admin.
+    Who asked is trusted only when nobody else pushed: the author of a person's pull request, or the
+    "Requested by" line of a pull request only the bot has touched."""
+    if not products or other or not has_reason:
+        return ""
+    if not all(p in before and p in files and membership_only(before[p], files[p]) for p in products):
+        return ""
+    if not gaining:
+        return "nobody's access goes up"
+    author = pr["user"]["login"]
+    by_bot = pr["user"].get("type") == "Bot" or author.endswith("[bot]")
+    trusted = (asked_by if by_bot and not pushers else None) if by_bot else (author if pushers <= {author} else None)
+    if not trusted or trusted in gaining or not all(trusted in admins_of(before[p]) for p in products):
+        return ""
+    for g in gaining:
+        was = access_of(before, g)
+        if any(RANK[lvl] > RANK["push"] for r, lvl in access_of(files, g).items() if RANK[lvl] > RANK.get(was.get(r), -1)):
+            return ""
+    return f"admin @{trusted} adds {', '.join('@' + g for g in sorted(gaining))} at developer level or lower"
+
+
 def approval(cfg, files, n, base):
     """Who may approve PR n, and whether one of them has. Returns (ok, markdown, who to ask)."""
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
@@ -462,8 +498,10 @@ def approval(cfg, files, n, base):
     body = pr.get("body") or ""
     has_reason = bool(asked_by) or bool(re.search(r"^Reason:\s*\S", body, re.M | re.I))
 
+    auto = automatic(products, other, before, files, has_reason, gaining, pr, asked_by, pushers)
+
     rows, ok, ask = [], has_reason, set()
-    for path in products:
+    for path in products if not auto else ():
         admins = set(admins_of(before[path])) if path in before else set()
         eligible = (admins - conflicted) or (backup - conflicted)
         who = "admins" if admins - conflicted else "backup team"
@@ -480,6 +518,10 @@ def approval(cfg, files, n, base):
         rows.append(f"| {', '.join(f'`{p}`' for p in other)} | backup team: "
                     f"{', '.join('@' + e for e in sorted(eligible)) or 'nobody left'} | "
                     f"{', '.join('@' + g for g in got) or 'waiting'} |")
+
+    if auto:
+        ok = True
+        rows.append(f"| {', '.join(f'`{p}`' for p in products)} | nobody needed: {auto} | approved automatically |")
 
     blocked = sorted(approved & conflicted)
     lines = [f"### Independent approval: {'passed' if ok else 'waiting'}", "",
