@@ -1,7 +1,10 @@
-# Who may approve this pull request, and has one of them? Required on main.
+# Who may approve this pull request, and has one of them? The result is the commit status
+# `independent-approval`, required on main from GitHub Actions only.
 # The product's admins approve, never the person who asked, anyone who pushed, or anyone whose access goes
-# up; the backup team when no admin is left, and for anything outside teams/.
+# up; the iam team when no admin is left, and for anything outside teams/.
 # The script runs from main, not from the pull request, so a pull request can't change the check that judges it.
+# Why a status and not this job's result: a review starts a separate run, and GitHub keeps an earlier failed
+# job next to a later passing one. A status of the same name is replaced each time.
 name: independent-approval
 on:
   pull_request:
@@ -12,13 +15,14 @@ on:
 
 permissions:
   contents: read
+  statuses: write
 
 concurrency:
   group: approval-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  independent-approval:
+  approval-runner:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +45,8 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
-      - name: Check the approval
+      - name: Check the approval and post the independent-approval status
         run: python scripts/access.py approval ${{ github.event.pull_request.number }} ${{ github.event.pull_request.base.sha }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          STATUS_TOKEN: ${{ github.token }}
