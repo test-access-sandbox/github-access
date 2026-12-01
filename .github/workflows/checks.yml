@@ -15,7 +15,9 @@ jobs:
       # or run its own code with the App's token.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # main as it is now, not base.sha: GitHub doesn't move base.sha when main moves, so an older
+          # pull request would be judged by old scripts and compared with an old main.
+          ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 0
           persist-credentials: false
 
