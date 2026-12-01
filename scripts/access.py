@@ -530,8 +530,23 @@ def main():
             requested = {u["login"] for u in get(f"/repos/{org}/{repo}/pulls/{n}/requested_reviewers")["users"]}
             if not requested & set(ask):
                 call("POST", f"/repos/{org}/{repo}/pulls/{n}/requested_reviewers", {"reviewers": ask[:10]}, ok=(422,))
-        if not ok:
-            sys.exit(1)
+        # The result is a commit status named independent-approval, posted with the workflow's own token so
+        # branch protection can require it from GitHub Actions only. A status of the same name is replaced on
+        # every run, unlike a job result, where an early failure would stay next to a later success.
+        sha = get(f"/repos/{org}/{repo}/pulls/{n}")["head"]["sha"]
+        status_token = os.environ.get("STATUS_TOKEN")
+        if status_token:
+            run = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{org}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+            desc = "Approved by someone allowed to approve" if ok else "Waiting for an approval that counts (see comment)"
+            saved = os.environ["GH_TOKEN"]
+            os.environ["GH_TOKEN"] = status_token
+            try:
+                call("POST", f"/repos/{org}/{repo}/statuses/{sha}", {"state": "success" if ok else "failure",
+                     "context": "independent-approval", "description": desc, "target_url": run})
+            finally:
+                os.environ["GH_TOKEN"] = saved
+        elif not ok:
+            sys.exit(1)  # run by hand without a status token: report through the exit code
 
     elif cmd == "plan":
         steps, notes, held = plan(cfg, files)
