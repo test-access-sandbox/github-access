@@ -178,6 +178,12 @@ def desired(cfg, files, org_members):
             modes[oc["repository"]] = mode
     teams[cfg["everyone_team"]] = {"parent": None, "members": set(org_members),
                                    "repos": {cfg["request_repo"]: "pull"}, "mode": "enforce"}
+    # Admins approve their product's pull requests, and GitHub only counts approvals from people with
+    # write access to the access repository. Main stays protected, so this lets them review, not merge alone.
+    if cfg.get("access_repo"):
+        for name, t in teams.items():
+            if name.endswith("-admins"):
+                t["repos"][cfg["access_repo"]] = "push"
     return teams, managed, outside, modes
 
 
@@ -254,7 +260,7 @@ def current(cfg, managed):
         team = graphql(MEMBERS_Q, org=org, slug=t["slug"])["organization"]["team"]
         now["teams"][t["slug"]] = {"id": t["id"], "parent": (t.get("parent") or {}).get("slug"),
                                    "members": {e["node"]["login"]: e["role"] for e in team["members"]["edges"]}}
-    for r in sorted(managed | {cfg["request_repo"]}):
+    for r in sorted(managed | {cfg["request_repo"], cfg.get("access_repo") or cfg["request_repo"]}):
         if r not in now["existing_repos"]:
             continue
         now["repos"][r] = {t["slug"]: t["permission"] for t in pages(f"/repos/{org}/{r}/teams")}
@@ -324,8 +330,8 @@ def plan(cfg, files):
                 steps.append((f"Make @{login} a plain member of `{slug}` (the team-maintainer role is not used)",
                               lambda s=slug, u=login: call("PUT", f"/orgs/{org}/teams/{s}/memberships/{u}", {"role": "member"})))
 
-    # Team access to repositories.
-    for r in sorted(managed | {cfg["request_repo"]}):
+    # Team access to repositories. The request and access repositories: only our own grants, never removals.
+    for r in sorted(managed | {cfg["request_repo"], cfg.get("access_repo") or cfg["request_repo"]}):
         if r not in now["existing_repos"]:
             notes.append(f"Repository `{r}` does not exist in {org}.")
             continue
@@ -336,7 +342,7 @@ def plan(cfg, files):
                 steps.append((f"Give `{slug}` {WORD[lvl]} on `{r}`" + (f" (now {WORD.get(have[slug], have[slug])})" if slug in have else ""),
                               lambda s=slug, rr=r, p=lvl: call("PUT", f"/orgs/{org}/teams/{s}/repos/{org}/{rr}", {"permission": p})))
         if r not in managed:
-            continue  # the request repository: only the all-members grant is ours
+            continue  # the request and access repositories: only our grants, nothing removed
         additive = modes.get(r) == "additive"
         for slug, lvl in sorted(have.items()):
             if slug in want:
