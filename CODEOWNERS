@@ -1,4 +1,5 @@
-# Who must approve a change. Each product file: that product's owners (the owners: list in it).
-# Everything else: DevSecOps. In this sandbox both are the org owner.
+# Who must review changes to the machinery: scripts, workflows, config and this file.
+# Product files (teams/) have no code owner on purpose. independent-approval decides who may approve
+# them (the product's admins, never the requester or anyone gaining access), and asks only those people,
+# so nobody is notified about their own request. In Amali-Tech this is @Amali-Tech/iam.
 *                   @edward-obeng
-/teams/demo.yaml    @edward-obeng

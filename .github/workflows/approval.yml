@@ -1,0 +1,47 @@
+# Who may approve this pull request, and has one of them? Required on main.
+# The product's admins approve, never the person who asked, anyone who pushed, or anyone whose access goes
+# up; the backup team when no admin is left, and for anything outside teams/.
+# The script runs from main, not from the pull request, so a pull request can't change the check that judges it.
+name: independent-approval
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  independent-approval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The pull request's team files, with main's scripts
+        run: |
+          git fetch --quiet origin ${{ github.event.pull_request.head.sha }}
+          rm -rf teams && git checkout ${{ github.event.pull_request.head.sha }} -- teams
+
+      - run: pip install --quiet pyyaml
+
+      - uses: actions/create-github-app-token@v1
+        id: app
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Check the approval
+        run: python scripts/access.py approval ${{ github.event.pull_request.number }} ${{ github.event.pull_request.base.sha }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}

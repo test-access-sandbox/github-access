@@ -11,7 +11,18 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
+      # main's scripts with the pull request's team files: a pull request can't change the code that checks it
+      # or run its own code with the App's token.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The pull request's team files, with main's scripts
+        run: |
+          git fetch --quiet origin ${{ github.event.pull_request.head.sha }}
+          rm -rf teams && git checkout ${{ github.event.pull_request.head.sha }} -- teams
 
       - run: pip install --quiet pyyaml
 
