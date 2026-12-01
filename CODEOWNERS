@@ -1,7 +1,7 @@
 # Who must review changes to the machinery: scripts, workflows, config and this file.
 # Product files (teams/) have no code owner on purpose. independent-approval decides who may approve
 # them (the product's admins, never the requester or anyone gaining access), and asks only those people,
-# so nobody is notified about their own request. In Amali-Tech this is @Amali-Tech/iam.
-*                   @edward-obeng
+# so nobody is notified about their own request. Same as Amali-Tech: the iam team (it needs Write on this repo).
+*                   @test-access-sandbox/iam
 # No owner for product files: the line below (a path with no owner) removes the * owner from teams/.
 /teams/
