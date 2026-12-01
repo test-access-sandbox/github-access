@@ -5,14 +5,23 @@
   python scripts/access.py plan [--comment-pr N] what apply would change; optionally posted on PR N
   python scripts/access.py apply [--notify SHA]  make GitHub match the files; tell the requester
   python scripts/access.py declined N            PR N was closed unmerged; tell the requester why
+  python scripts/access.py approval N BASE_SHA   PR N has an approval from someone allowed to give it
 
-plan, apply and declined need GH_TOKEN: an installation token of the access App.
+plan, apply, declined and approval need GH_TOKEN: an installation token of the access App.
+
+Who approves: the people in the product's `-admins` team, as the file is on main. Never the person who
+asked, anyone who pushed to the pull request, or anyone whose access goes up. When no admin is left, the
+backup team (config.yaml `backup_team`) approves. Changes outside teams/ need the backup team.
+
+mode: additive (the default) creates teams and grants access but removes nothing, listing what enforce
+would remove. mode: enforce also removes undeclared teams and direct grants from the product's repositories.
 """
 import datetime
 import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -28,6 +37,8 @@ MAX_MEMBERS = {"-maintainers": 3, "-admins": 2}
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PLAN_MARK = "<!-- access-plan -->"
+APPROVAL_MARK = "<!-- access-approval -->"
+MODES = ("additive", "enforce")
 
 
 # ---------------------------------------------------------------- the files
@@ -42,22 +53,32 @@ def load():
     return cfg, files
 
 
-def codeowners():
-    """The owners CODEOWNERS gives each path, e.g. {'/teams/demo.yaml': {'edward-obeng'}}."""
+def files_at(ref):
+    """The product files as they are at a git ref, e.g. the pull request's base."""
+    names = subprocess.run(["git", "-C", ROOT, "ls-tree", "--name-only", ref, "teams/"],
+                           check=True, capture_output=True, text=True).stdout.split()
     out = {}
-    path = os.path.join(ROOT, "CODEOWNERS")
-    if os.path.exists(path):
-        for line in open(path):
-            parts = line.split("#")[0].split()
-            if len(parts) > 1:
-                out[parts[0]] = {p.lstrip("@") for p in parts[1:]}
+    for n in names:
+        if n.endswith(".yaml"):
+            text = subprocess.run(["git", "-C", ROOT, "show", f"{ref}:{n}"],
+                                  check=True, capture_output=True, text=True).stdout
+            out[n] = yaml.safe_load(text) or {}
     return out
+
+
+def mode_of(d):
+    return d.get("mode") or "additive"
+
+
+def admins_of(d):
+    """The people who approve changes to this product file: its -admins team."""
+    p = d.get("product")
+    return list(((d.get("teams") or {}).get(f"{p}-admins") or {}).get("members") or [])
 
 
 def check(cfg, files):
     """Every rule a product file must follow. Returns a list of problems, empty when all is well."""
     errs, repo_files, team_files = [], {}, {}
-    owners_in_codeowners = codeowners()
     for path, d in files.items():
         def e(msg):
             errs.append(f"{path}: {msg}")
@@ -71,18 +92,16 @@ def check(cfg, files):
                 e(f"`{login}` is not a GitHub login")
             if not EMAIL.match(str(mail or "")):
                 e(f"{login} needs a work email under people")
-        owners = d.get("owners") or []
-        if not owners:
-            e("needs at least one owner")
-        for o in owners:
-            if o not in people:
-                e(f"owner {o} must be listed under people")
-        if set(owners) != owners_in_codeowners.get(f"/teams/{p}.yaml", set()):
-            e(f"CODEOWNERS must give /teams/{p}.yaml exactly its owners: {', '.join(owners)}")
+        if "owners" in d:
+            e(f"`owners:` is no longer used: the people in `{p}-admins` approve changes. Remove it")
+        if mode_of(d) not in MODES:
+            e(f"`mode:` must be one of {', '.join(MODES)}")
         infra = set(d.get("infrastructure") or [])
         teams = d.get("teams") or {}
         if p not in teams:
             e(f"needs the product team `{p}`")
+        if f"{p}-admins" not in teams or not admins_of(d):
+            e(f"needs `{p}-admins` with at least one person: they approve changes to this file")
         for name, t in teams.items():
             t = t or {}
             where = f"team {name}"
@@ -144,18 +163,22 @@ def check(cfg, files):
 
 def desired(cfg, files, org_members):
     """What GitHub should look like: teams, the repositories the files manage, outside collaborators."""
-    teams, managed, outside = {}, set(), {}
+    teams, managed, outside, modes = {}, set(), {}, {}
     for d in files.values():
+        mode = mode_of(d)
         for name, t in d["teams"].items():
             repos = {r: LEVEL[t["permission"]] for r in t.get("repositories") or []}
-            teams[name] = {"parent": t.get("parent"), "members": set(t.get("members") or []), "repos": repos}
+            teams[name] = {"parent": t.get("parent"), "members": set(t.get("members") or []), "repos": repos,
+                           "mode": mode}
             managed |= set(repos)
+            modes.update({r: mode for r in repos})
         for oc in d.get("outside_collaborators") or []:
             outside[(oc["repository"], oc["login"])] = LEVEL[oc["permission"]]
             managed.add(oc["repository"])
+            modes[oc["repository"]] = mode
     teams[cfg["everyone_team"]] = {"parent": None, "members": set(org_members),
-                                   "repos": {cfg["request_repo"]: "pull"}}
-    return teams, managed, outside
+                                   "repos": {cfg["request_repo"]: "pull"}, "mode": "enforce"}
+    return teams, managed, outside, modes
 
 
 def access_of(files, login):
@@ -185,7 +208,7 @@ def call(method, path, body=None, ok=(200, 201, 202, 204)):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "github-access"})
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "github-org-access"})
     try:
         with urllib.request.urlopen(req) as r:
             raw = r.read()
@@ -245,11 +268,19 @@ def current(cfg, managed):
 def plan(cfg, files):
     """The changes that make GitHub match the files, as (description, action) pairs; and notes."""
     org = cfg["org"]
-    teams_d, managed, outside = desired(cfg, files, [])
+    teams_d, managed, outside, modes = desired(cfg, files, [])
     now = current(cfg, managed)
-    teams_d, managed, outside = desired(cfg, files, now["members"])
-    steps, notes = [], []
+    teams_d, managed, outside, modes = desired(cfg, files, now["members"])
+    steps, notes, held = [], [], []
     team_ids = {s: t["id"] for s, t in now["teams"].items()}
+    keep = set(cfg.get("keep_teams") or [])
+
+    def remove(desc, act, additive):
+        """A removal: done in enforce mode; in additive mode only listed, as what enforce would remove."""
+        if additive:
+            held.append(desc)
+        else:
+            steps.append((desc, act))
 
     def ancestors(slug):
         out, cur = [], teams_d.get(slug, {}).get("parent")
@@ -286,8 +317,9 @@ def plan(cfg, files):
                           lambda s=slug, u=login: call("PUT", f"/orgs/{org}/teams/{s}/memberships/{u}", {"role": "member"})))
         for login, role in sorted(have.items()):
             if login not in want:
-                steps.append((f"Remove @{login} from `{slug}` (not in the file)",
-                              lambda s=slug, u=login: call("DELETE", f"/orgs/{org}/teams/{s}/memberships/{u}")))
+                remove(f"Remove @{login} from `{slug}` (not in the file)",
+                       lambda s=slug, u=login: call("DELETE", f"/orgs/{org}/teams/{s}/memberships/{u}"),
+                       teams_d[slug]["mode"] == "additive")
             elif role == "MAINTAINER" and login not in now["owners"]:  # GitHub makes org owners maintainers
                 steps.append((f"Make @{login} a plain member of `{slug}` (the team-maintainer role is not used)",
                               lambda s=slug, u=login: call("PUT", f"/orgs/{org}/teams/{s}/memberships/{u}", {"role": "member"})))
@@ -305,43 +337,51 @@ def plan(cfg, files):
                               lambda s=slug, rr=r, p=lvl: call("PUT", f"/orgs/{org}/teams/{s}/repos/{org}/{rr}", {"permission": p})))
         if r not in managed:
             continue  # the request repository: only the all-members grant is ours
+        additive = modes.get(r) == "additive"
         for slug, lvl in sorted(have.items()):
             if slug in want:
                 continue
             if slug in teams_d and any(a in want for a in ancestors(slug)):
                 continue  # access inherited from a parent team, which is declared
-            steps.append((f"Remove `{slug}` from `{r}` (not in any file)",
-                          lambda s=slug, rr=r: call("DELETE", f"/orgs/{org}/teams/{s}/repos/{org}/{rr}")))
+            if slug in keep:
+                notes.append(f"`{slug}` keeps {WORD.get(lvl, lvl)} on `{r}` (keep_teams in config.yaml).")
+                continue
+            remove(f"Remove `{slug}` from `{r}` (now {WORD.get(lvl, lvl)}; not in any file)",
+                   lambda s=slug, rr=r: call("DELETE", f"/orgs/{org}/teams/{s}/repos/{org}/{rr}"), additive)
 
     # Direct grants: only the outside collaborators in the files.
     for r in sorted(managed):
         if r not in now["existing_repos"]:
             continue
+        additive = modes.get(r) == "additive"
         for login, role in sorted(now["direct"][r].items()):
             want = outside.get((r, login))
             if want is None:
-                steps.append((f"Remove the direct grant of @{login} on `{r}` ({role})",
-                              lambda rr=r, u=login: call("DELETE", f"/repos/{org}/{rr}/collaborators/{u}")))
+                remove(f"Remove the direct grant of @{login} on `{r}` ({role})",
+                       lambda rr=r, u=login: call("DELETE", f"/repos/{org}/{rr}/collaborators/{u}"), additive)
             elif role != {"pull": "read", "push": "write"}.get(want, want):
                 steps.append((f"Set @{login} to {WORD[want]} on `{r}`",
                               lambda rr=r, u=login, p=want: call("PUT", f"/repos/{org}/{rr}/collaborators/{u}", {"permission": p})))
         for login, inv in sorted(now["invites"][r].items()):
             if (r, login) not in outside:
-                steps.append((f"Cancel the invitation of @{login} to `{r}`",
-                              lambda rr=r, i=inv: call("DELETE", f"/repos/{org}/{rr}/invitations/{i}")))
+                remove(f"Cancel the invitation of @{login} to `{r}`",
+                       lambda rr=r, i=inv: call("DELETE", f"/repos/{org}/{rr}/invitations/{i}"), additive)
         for (rr, login), lvl in sorted(outside.items()):
             if rr == r and login not in now["direct"][r] and login not in now["invites"][r]:
                 steps.append((f"Invite outside collaborator @{login} to `{r}` with {WORD[lvl]}",
                               lambda r2=r, u=login, p=lvl: call("PUT", f"/repos/{org}/{r2}/collaborators/{u}", {"permission": p})))
 
-    for slug in sorted(set(now["teams"]) - set(teams_d)):
-        notes.append(f"Team `{slug}` is not in any file. It is left alone, but loses any access to the product repositories.")
-    return steps, notes
+    if held:
+        notes.append("Additive mode: the removals listed under *Held* happen only after the product switches to "
+                     "`mode: enforce`.")
+    return steps, notes, held
 
 
-def markdown(steps, notes, title):
+def markdown(steps, notes, title, held=()):
     lines = [title, ""]
     lines += [f"- {d}" for d, _ in steps] or ["Nothing: GitHub already matches the files."]
+    if held:
+        lines += ["", "**Held (additive mode): what `mode: enforce` would remove**", ""] + [f"- {h}" for h in held]
     if notes:
         lines += ["", "**Notes**", ""] + [f"- {n}" for n in notes]
     return "\n".join(lines)
@@ -370,6 +410,85 @@ def tell(cfg, number, text, close_as=None, label=None):
         call("PATCH", base, {"state": "closed", "state_reason": close_as})
 
 
+def raised(before, after):
+    """Logins whose access goes up from `before` to `after`: a new repository, a higher level, a new outside grant."""
+    logins = set()
+    for d in after.values():
+        logins |= set(d.get("people") or {})
+    out = {l for l in logins
+           if any(RANK[lvl] > RANK.get(access_of(before, l).get(r), -1) for r, lvl in access_of(after, l).items())}
+
+    def grants(files):
+        return {(oc["repository"], oc["login"]): LEVEL[oc["permission"]]
+                for d in files.values() for oc in d.get("outside_collaborators") or []}
+    b = grants(before)
+    out |= {login for (r, login), lvl in grants(after).items() if RANK[lvl] > RANK.get(b.get((r, login)), -1)}
+    return out
+
+
+def approval(cfg, files, n, base):
+    """Who may approve PR n, and whether one of them has. Returns (ok, markdown, who to ask)."""
+    org, repo = cfg["org"], cfg.get("access_repo", "github-access")
+    pr = get(f"/repos/{org}/{repo}/pulls/{n}")
+    before = files_at(base)
+    paths = [f["filename"] for f in pages(f"/repos/{org}/{repo}/pulls/{n}/files")]
+    products = sorted({p for p in paths if re.fullmatch(r"teams/[^/]+\.yaml", p)})
+    other = sorted(p for p in paths if p not in products)
+
+    _, asked_by = request_of(cfg, pr)
+    requester = asked_by or pr["user"]["login"]
+    pushers = set()
+    for c in pages(f"/repos/{org}/{repo}/pulls/{n}/commits"):
+        for k in ("author", "committer"):
+            if c.get(k) and c[k].get("type") != "Bot" and c[k]["login"] != "web-flow":
+                pushers.add(c[k]["login"])
+    gaining = raised(before, files)
+    conflicted = {requester} | pushers | gaining
+
+    latest = {}
+    for rv in pages(f"/repos/{org}/{repo}/pulls/{n}/reviews"):
+        if rv["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[rv["user"]["login"]] = rv["state"]
+    approved = {u for u, s in latest.items() if s == "APPROVED"}
+    backup_team = cfg.get("backup_team")
+    backup = {m["login"] for m in pages(f"/orgs/{org}/teams/{backup_team}/members")} if backup_team else set()
+
+    body = pr.get("body") or ""
+    has_reason = bool(asked_by) or bool(re.search(r"^Reason:\s*\S", body, re.M | re.I))
+
+    rows, ok, ask = [], has_reason, set()
+    for path in products:
+        admins = set(admins_of(before[path])) if path in before else set()
+        eligible = (admins - conflicted) or (backup - conflicted)
+        who = "admins" if admins - conflicted else "backup team"
+        got = sorted(approved & eligible)
+        ok = ok and bool(got)
+        ask |= set() if got else eligible
+        rows.append(f"| `{path}` | {who}: {', '.join('@' + e for e in sorted(eligible)) or 'nobody left'} | "
+                    f"{', '.join('@' + g for g in got) or 'waiting'} |")
+    if other:
+        eligible = backup - conflicted - {pr['user']['login']}
+        got = sorted(approved & eligible)
+        ok = ok and bool(got)
+        ask |= set() if got else eligible
+        rows.append(f"| {', '.join(f'`{p}`' for p in other)} | backup team: "
+                    f"{', '.join('@' + e for e in sorted(eligible)) or 'nobody left'} | "
+                    f"{', '.join('@' + g for g in got) or 'waiting'} |")
+
+    blocked = sorted(approved & conflicted)
+    lines = [f"### Independent approval: {'passed' if ok else 'waiting'}", "",
+             f"- Asked by @{requester}",
+             f"- Access goes up for: {', '.join('@' + g for g in sorted(gaining)) or 'nobody'}",
+             f"- Pushed by: {', '.join('@' + p for p in sorted(pushers)) or 'the bot only'}", "",
+             "| Changed | Who may approve | Approved by |", "| --- | --- | --- |", *rows]
+    if not has_reason:
+        lines += ["", "Add a line `Reason: <why>` to the pull request description."]
+    if blocked:
+        lines += ["", f"Not counted: {', '.join('@' + b for b in blocked)} asked for, pushed to, or gains access "
+                      f"from this change, so cannot approve it."]
+    return ok, "\n".join(lines), sorted(ask - {pr["user"]["login"]})
+
+
 # ---------------------------------------------------------------- commands
 
 def main():
@@ -388,11 +507,29 @@ def main():
         return
     if errs:
         sys.exit("Fix the files first:\n" + "\n".join(f"- {e}" for e in errs))
-    org, repo = cfg["org"], "github-access"
+    org, repo = cfg["org"], cfg.get("access_repo", "github-access")
 
-    if cmd == "plan":
-        steps, notes = plan(cfg, files)
-        text = markdown(steps, notes, "### What merging this changes in GitHub")
+    if cmd == "approval":
+        n, base = args[1], args[2]
+        ok, text, ask = approval(cfg, files, n, base)
+        print(text)
+        summary(text)
+        body = f"{APPROVAL_MARK}\n{text}"
+        mine = [c for c in pages(f"/repos/{org}/{repo}/issues/{n}/comments") if APPROVAL_MARK in (c.get("body") or "")]
+        if mine:
+            call("PATCH", f"/repos/{org}/{repo}/issues/comments/{mine[0]['id']}", {"body": body})
+        else:
+            call("POST", f"/repos/{org}/{repo}/issues/{n}/comments", {"body": body})
+        if not ok and ask:
+            requested = {u["login"] for u in get(f"/repos/{org}/{repo}/pulls/{n}/requested_reviewers")["users"]}
+            if not requested & set(ask):
+                call("POST", f"/repos/{org}/{repo}/pulls/{n}/requested_reviewers", {"reviewers": ask[:10]}, ok=(422,))
+        if not ok:
+            sys.exit(1)
+
+    elif cmd == "plan":
+        steps, notes, held = plan(cfg, files)
+        text = markdown(steps, notes, "### What merging this changes in GitHub", held)
         print(text)
         summary(text)
         if "--comment-pr" in args:
@@ -405,7 +542,7 @@ def main():
                 call("POST", f"/repos/{org}/{repo}/issues/{n}/comments", {"body": body})
 
     elif cmd == "apply":
-        steps, notes = plan(cfg, files)
+        steps, notes, held = plan(cfg, files)
         done, failed = [], []
         for desc, act in steps:
             try:
@@ -415,7 +552,7 @@ def main():
             except RuntimeError as err:
                 failed.append(f"{desc}: {err}")
                 print(f"FAILED: {desc}: {err}")
-        text = markdown([(d, None) for d in done], notes + [f"Failed: {f}" for f in failed], "### Applied")
+        text = markdown([(d, None) for d in done], notes + [f"Failed: {f}" for f in failed], "### Applied", held)
         summary(text)
         if "--notify" in args:
             sha = args[args.index("--notify") + 1]
@@ -453,7 +590,7 @@ def main():
             reason = "\n".join("> " + line for line in text.strip().splitlines())
             msg = f"Declined by @{who} in {pr['html_url']}:\n\n{reason}"
         else:
-            msg = f"Declined in {pr['html_url']} with no reason given. Ask the product owner, or open a new request."
+            msg = f"Declined in {pr['html_url']} with no reason given. Ask the product's admins, or open a new request."
         tell(cfg, number, msg, close_as="not_planned", label="declined")
     else:
         sys.exit(__doc__)

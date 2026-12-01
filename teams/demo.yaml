@@ -3,8 +3,8 @@
 product: demo
 description: Pretend product for the access-as-code pilot
 
-# 1. OWNERS: approve requests for this product. Not a team; no repository access by itself.
-owners: [edward-obeng]
+# How apply treats this product: additive (add only) or enforce (also remove what is not declared).
+mode: enforce
 
 # Repositories that developers may only read.
 infrastructure: [demo-infra]
@@ -24,7 +24,7 @@ teams:
     parent: demo
     permission: write
     repositories: [demo-frontend, demo-api]   # not the infra repo
-    members: [edward-obeng]
+    members: []
 
   demo-maintainers:              # 1 to 3
     parent: demo
@@ -36,6 +36,6 @@ teams:
     parent: demo
     permission: admin
     repositories: [demo-frontend, demo-api, demo-infra]
-    members: []
+    members: [edward-obeng]   # they approve changes to this file
 
 outside_collaborators: []   # the only direct grants: write at most, with sponsor, reason, expires
