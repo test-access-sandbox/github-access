@@ -3,3 +3,5 @@
 # them (the product's admins, never the requester or anyone gaining access), and asks only those people,
 # so nobody is notified about their own request. In Amali-Tech this is @Amali-Tech/iam.
 *                   @edward-obeng
+# No owner for product files: the line below (a path with no owner) removes the * owner from teams/.
+/teams/
