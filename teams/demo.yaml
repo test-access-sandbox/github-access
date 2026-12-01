@@ -30,7 +30,7 @@ teams:
     parent: demo
     permission: maintain
     repositories: [demo-frontend, demo-api, demo-infra]
-    members: []
+    members: [edward-obeng]
 
   demo-admins:                   # 2 at most
     parent: demo
