@@ -12,6 +12,7 @@ infrastructure: [demo-infra]
 # 2. PEOPLE: everyone named in this file, with their work email, written once.
 people:
   edward-obeng: asta@example.com
+  godcandidate: second@example.com
 
 # 3. TEAMS: each GitHub team by its full name, what it reaches, and who is in it.
 teams:
@@ -24,7 +25,7 @@ teams:
     parent: demo
     permission: write
     repositories: [demo-frontend, demo-api]   # not the infra repo
-    members: []
+    members: [godcandidate]
 
   demo-maintainers:              # 1 to 3
     parent: demo
