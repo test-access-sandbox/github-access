@@ -12,6 +12,12 @@ from .model import PLAN_MARK, WORD, Config, Files, access_of, admins_of, files_a
 from .origin import login_of, request_number, request_of
 
 
+def no_mentions(text: str) -> str:
+    """Someone's own words, quoted: an `@name` in them must not notify anyone. A zero-width space after each `@`
+    keeps the text readable and the mention inert."""
+    return text.replace("@", "@\u200b")
+
+
 def tell(
     gh: GitHubClient,
     cfg: Config,
@@ -168,7 +174,7 @@ def declined(gh: GitHubClient, cfg: Config, files: Files, n: int) -> None:
     ]
     if said:
         _, who, text = max(said)
-        reason = "\n".join("> " + line for line in text.strip().splitlines())
+        reason = "\n".join("> " + line for line in no_mentions(text).strip().splitlines())
         msg = f"Declined by @{who} in {pr['html_url']}:\n\n{reason}"
     else:
         msg = f"Declined in {pr['html_url']} with no reason given. Ask the product's admins, or open a new request."

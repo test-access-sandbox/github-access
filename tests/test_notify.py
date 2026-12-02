@@ -306,3 +306,9 @@ def test_declined_by_someone_else_only(tmp_path: Path, monkeypatch: Any) -> None
     words = [{"id": 9, "user": {"login": "cat", "type": "User"}, "body": "No way", "created_at": "2026-02-01"}]
     said, _ = declined(tmp_path, monkeypatch, app_pull(51, "kofi", 61), words)
     assert said[0].startswith("Declined in https://github.com/test-org/github-access/pull/51 with no reason given.")
+
+
+def test_a_quoted_comment_notifies_nobody(tmp_path: Path, monkeypatch: Any) -> None:
+    words = [{"id": 9, "user": {"login": "ann", "type": "User"}, "body": "No, ask @org/iam", "created_at": "2026-02"}]
+    said, _ = declined(tmp_path, monkeypatch, app_pull(52, "kofi", 62), words)
+    assert said == ["Declined by @ann in https://github.com/test-org/github-access/pull/52:\n\n> No, ask @​org/iam"]
