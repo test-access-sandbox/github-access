@@ -158,3 +158,62 @@ def test_ordinary_names_pass() -> None:
     demo = edit(DEMO, "  ann: ann@example.com", "  ann: first.last+tag@mail.amalitech.com")
     demo = edit(demo, "infrastructure: [demo-infra]", "infrastructure: [demo-infra, Demo_Repo.v2]")
     assert errors(demo=demo, pilot=PILOT) == []
+
+
+LOOP = """\
+product: p
+people:
+  ann: ann@example.com
+teams:
+  p:
+    permission: read
+    repositories: [r1]
+    members: []
+  p-a:
+    parent: p-b
+    permission: write
+    repositories: [r1]
+    members: [ann]
+  p-b:
+    parent: p-a
+    permission: read
+  p-admins:
+    parent: p
+    permission: admin
+    repositories: [r1]
+    members: [ann]
+"""
+
+
+def test_a_parent_loop_is_rejected_and_nothing_hangs() -> None:
+    """The reviewer's probe: `p-a` and `p-b` are each other's parent. access_of used to loop for ever."""
+    from ghaccess.model import access_of
+
+    files = {"teams/p.yaml": yaml.safe_load(LOOP)}
+    errs = check(CFG, files)
+    assert "teams/p.yaml: team p-a: `parent:` goes round in a loop (p-a -> p-b -> p-a)" in errs
+    assert "teams/p.yaml: team p-b: `parent:` goes round in a loop (p-b -> p-a -> p-b)" in errs
+    assert access_of(files, "ann") == {"r1": "admin"}
+
+
+def test_plan_with_a_parent_loop_finishes() -> None:
+    from ghaccess.plan import diff
+    from ghaccess.state import OrgState
+
+    diff(CFG, {"teams/p.yaml": yaml.safe_load(LOOP)}, OrgState())
+
+
+def test_nesting_depth() -> None:
+    def nested(levels: int) -> dict[str, Any]:
+        teams: dict[str, Any] = {
+            "p": {"permission": "read"},
+            "p-admins": {"parent": "p", "permission": "admin", "members": ["ann"]},
+        }
+        parent = "p"
+        for i in range(levels):
+            teams[f"p-{i}"] = {"parent": parent, "permission": "read"}
+            parent = f"p-{i}"
+        return {"teams/p.yaml": {"product": "p", "people": {"ann": "a@example.com"}, "teams": teams}}
+
+    assert not [e for e in check(CFG, nested(3)) if "deep" in e]
+    assert "teams/p.yaml: team p-3: nested too deep: at most 3 levels below `p`" in check(CFG, nested(4))

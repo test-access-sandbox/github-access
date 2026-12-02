@@ -24,6 +24,7 @@ RANK = {"pull": 0, "triage": 1, "push": 2, "maintain": 3, "admin": 4}
 WORD = {"pull": "Read", "triage": "Triage", "push": "Write", "maintain": "Maintain", "admin": "Admin"}
 MAX_MEMBERS = {"-maintainers": 3, "-admins": 2}
 MODES = ("additive", "enforce")
+MAX_DEPTH = 3  # teams below the product team: product -> child -> grandchild -> great-grandchild
 PLAN_MARK = "<!-- access-plan -->"
 APPROVAL_MARK = "<!-- access-approval -->"
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
@@ -101,6 +102,19 @@ def admins_of(d: ProductFile) -> list[str]:
     return list(((d.get("teams") or {}).get(f"{p}-admins") or {}).get("members") or [])
 
 
+def chain_of(teams: dict[str, Any], name: str) -> list[str]:
+    """`name` and its parents, nearest first. Stops at a missing team, a loop, or past MAX_DEPTH parents.
+
+    `check` rejects loops and deep nesting; this bound keeps every caller finite on files it has not checked.
+    """
+    chain: list[str] = []
+    cur: Any = name
+    while cur and cur in teams and cur not in chain and len(chain) <= MAX_DEPTH:
+        chain.append(cur)
+        cur = (teams[cur] or {}).get("parent")
+    return chain
+
+
 def access_of(files: Files, login: str) -> dict[str, str]:
     """{repo: level} that `login` gets from the files, counting what child teams inherit."""
     out: dict[str, str] = {}
@@ -109,11 +123,7 @@ def access_of(files: Files, login: str) -> dict[str, str]:
         for name, t in teams.items():
             if login not in (t.get("members") or []):
                 continue
-            chain, cur = [], name
-            while cur:
-                chain.append(cur)
-                cur = teams[cur].get("parent")
-            for tn in chain:
+            for tn in chain_of(teams, name):
                 lvl = LEVEL[teams[tn]["permission"]]
                 for r in teams[tn].get("repositories") or []:
                     if RANK[lvl] > RANK.get(out.get(r, ""), -1):

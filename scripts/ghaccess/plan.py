@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .github import GitHubClient, GitHubError, path
-from .model import LEVEL, WORD, Config, Files, mode_of
+from .model import LEVEL, MAX_DEPTH, WORD, Config, Files, mode_of
 from .state import OrgState, current
 
 
@@ -97,7 +97,7 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
     def ancestors(slug: str) -> list[str]:
         chain: list[str] = []
         cur = teams_d[slug].parent if slug in teams_d else None
-        while cur:
+        while cur and cur not in chain and cur != slug and len(chain) <= MAX_DEPTH:  # bounded: no loops
             chain.append(cur)
             cur = teams_d[cur].parent if cur in teams_d else None
         return chain

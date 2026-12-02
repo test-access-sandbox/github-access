@@ -5,7 +5,22 @@ from __future__ import annotations
 import datetime
 import os
 
-from .model import EMAIL, LEVEL, LOGIN, MAX_MEMBERS, MODES, RANK, REPO, TEAM, Config, Files, admins_of, mode_of
+from .model import (
+    EMAIL,
+    LEVEL,
+    LOGIN,
+    MAX_DEPTH,
+    MAX_MEMBERS,
+    MODES,
+    RANK,
+    REPO,
+    TEAM,
+    Config,
+    Files,
+    admins_of,
+    chain_of,
+    mode_of,
+)
 
 
 def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list[str]:
@@ -62,6 +77,13 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
                 e(f"{where}: the product team has no parent")
             if name != p and parent not in teams:
                 e(f"{where}: `parent:` must be a team in this file")
+            elif name != p:
+                chain = chain_of(teams, name)
+                last = (teams.get(chain[-1]) or {}).get("parent")
+                if last in chain:
+                    e(f"{where}: `parent:` goes round in a loop ({' -> '.join([*chain, str(last)])})")
+                elif last in teams:
+                    e(f"{where}: nested too deep: at most {MAX_DEPTH} levels below `{p}`")
             perm = t.get("permission")
             if perm not in LEVEL:
                 e(f"{where}: permission must be one of {', '.join(LEVEL)}")
