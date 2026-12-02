@@ -1,5 +1,9 @@
 {
  "teams": [
+  "demo",
+  "demo-admins",
+  "demo-developers",
+  "demo-maintainers",
   "e2e",
   "e2e-admins",
   "e2e-developers",
