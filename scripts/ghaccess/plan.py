@@ -246,6 +246,8 @@ def run_step(gh: GitHubClient, step: Step, team_ids: dict[str, int]) -> None:
     """Make one change. Raises GitHubError when GitHub refuses it."""
     body = dict(step.body) if step.body is not None else None
     if step.parent_team is not None:
+        if step.parent_team not in team_ids:  # e.g. creating the parent failed earlier in this run
+            raise GitHubError(step.method, step.path, 0, f"team `{step.parent_team}` does not exist")
         body = dict(body or {}, parent_team_id=team_ids[step.parent_team])
     data = gh.request(step.method, step.path, body).data
     if step.creates_team:
