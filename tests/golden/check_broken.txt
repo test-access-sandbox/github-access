@@ -1,0 +1,34 @@
+The files break these rules:
+- teams/bad.yaml: `-bad-` is not a GitHub login
+- teams/bad.yaml: -bad- needs a work email under people
+- teams/bad.yaml: `owners:` is no longer used: the people in `bad-admins` approve changes. Remove it
+- teams/bad.yaml: `mode:` must be one of additive, enforce
+- teams/bad.yaml: needs `bad-admins` with at least one person: they approve changes to this file
+- teams/bad.yaml: team bad: the product team has no parent
+- teams/bad.yaml: team bad: someone is listed twice
+- teams/bad.yaml: team everyone: this name is kept for the all-members team
+- teams/bad.yaml: team everyone: the name must start with `bad-`
+- teams/bad.yaml: team wrong-name: the name must start with `bad-`
+- teams/bad.yaml: team bad-developers: stranger must be listed under people, with their email
+- teams/bad.yaml: team bad-developers: developers only read infrastructure (bad-infra)
+- teams/bad.yaml: team bad-maintainers: `parent:` must be a team in this file
+- teams/bad.yaml: team bad-maintainers: a must be listed under people, with their email
+- teams/bad.yaml: team bad-maintainers: b must be listed under people, with their email
+- teams/bad.yaml: team bad-maintainers: c must be listed under people, with their email
+- teams/bad.yaml: team bad-maintainers: 4 people, at most 3
+- teams/bad.yaml: team bad-x: only an -admins team may have admin
+- teams/bad.yaml: team bad-y: only a -maintainers team may have maintain
+- teams/bad.yaml: team bad-z: permission must be one of read, triage, write, maintain, admin
+- teams/bad.yaml: outside collaborator out1: needs `reason`
+- teams/bad.yaml: outside collaborator out1: write at most
+- teams/bad.yaml: outside collaborator out1: the sponsor must be listed under people
+- teams/bad.yaml: outside collaborator out1: expired on 2001-01-01; renew it or remove the entry
+- teams/bad.yaml: outside collaborator None: needs `login`
+- teams/bad.yaml: outside collaborator None: needs `repository`
+- teams/bad.yaml: outside collaborator None: needs `permission`
+- teams/bad.yaml: outside collaborator None: needs `sponsor`
+- teams/bad.yaml: outside collaborator None: needs `reason`
+- teams/bad.yaml: outside collaborator None: needs `expires`
+- teams/bad.yaml: outside collaborator None: write at most
+- teams/misnamed.yaml: `product:` must match the file name
+- repository demo-api is in more than one product file: teams/bad.yaml, teams/demo.yaml

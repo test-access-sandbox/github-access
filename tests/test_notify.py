@@ -1,0 +1,195 @@
+"""Telling requesters: `apply --notify SHA` after a merge, and `declined N`."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from fake_github import FakeGitHub, Pull
+from helpers import BOTH, DEMO, PILOT, bot_body, drift_org, edit, git, join, make_repo, run
+
+KOFI = join(DEMO, "    members: [cat, ghost]", "kofi")
+URL = "https://github.com/test-org/github-access/pull/21"
+
+
+def notify(
+    tmp_path: Path,
+    monkeypatch: Any,
+    head: dict[str, str],
+    body: str,
+    fail: tuple[str, str] | None = None,
+    single: bool = False,
+) -> tuple[int | str, list[str], dict[Any, Any]]:
+    g = drift_org()
+    run("cli", ["apply"], make_repo(tmp_path / "applied", BOTH), g, monkeypatch)
+    g.add_pull("github-access", Pull(21, "access-bot[bot]", "Bot", body, merged_at="2026-01-01T00:00:00Z"))
+    if fail:
+        g.fail[fail] = [422]
+    root = (
+        make_repo(tmp_path / "repo", head, commit_head=False)
+        if single
+        else make_repo(tmp_path / "repo", BOTH, head, commit_head=True)
+    )
+    sha = git(root, "rev-parse", "HEAD")
+    g.commit_pulls[("github-access", sha)] = [21]
+    r = run("cli", ["apply", "--notify", sha], root, g, monkeypatch)
+    comments = [c["body"] for (repo, _), cs in g.comments.items() if repo == "access-requests" for c in cs]
+    return r.code, comments, g.issues
+
+
+def test_one_person_joins(tmp_path: Path, monkeypatch: Any) -> None:
+    code, comments, issues = notify(tmp_path, monkeypatch, {**BOTH, "teams/demo.yaml": KOFI}, bot_body("kofi", 31))
+    assert code == 0
+    assert comments == [
+        "Done. @kofi's access now, through their teams:\n\n| Repository | Access |\n| --- | --- |\n"
+        f"| `demo-api` | Write |\n| `demo-infra` | Read |\n| `demo-web` | Write |\n\nApproved in {URL}."
+    ]
+    assert issues == {
+        ("access-requests", 31): {"labels": ["access-request", "done"], "state": "closed", "state_reason": "completed"}
+    }
+
+
+def test_leaving_an_additive_product(tmp_path: Path, monkeypatch: Any) -> None:
+    head = edit(edit(PILOT, "    members: [eve]", "    members: []"), "  eve: eve@example.com\n", "")
+    _, comments, _ = notify(tmp_path, monkeypatch, {**BOTH, "teams/pilot.yaml": head}, bot_body("eve", 32))
+    assert comments == [
+        "Done. @eve is removed in the file, but keeps their current GitHub access until `pilot` moves to enforce "
+        f"(additive mode). Approved in {URL}."
+    ]
+
+
+def test_bulk_change(tmp_path: Path, monkeypatch: Any) -> None:
+    head = edit(
+        edit(PILOT, "    members: [eve]", "    members: [kofi]"),
+        "  eve: eve@example.com\n",
+        "  kofi: kofi@example.com\n",
+    )
+    _, comments, _ = notify(tmp_path, monkeypatch, {**BOTH, "teams/pilot.yaml": head}, bot_body("ann", 33))
+    assert comments == [
+        "Done. Access now, through their teams:\n\n"
+        "- @eve: removed from `pilot` in the file; keeps their current GitHub access until it moves to enforce (additive mode)\n"
+        f"- @kofi: Read on `pilot-api`, `pilot-missing`\n\nApproved in {URL}."
+    ]
+
+
+def test_bulk_change_enforce(tmp_path: Path, monkeypatch: Any) -> None:
+    head = edit(KOFI, "members: [cat, ghost, kofi]", "members: [ghost, kofi]")
+    _, comments, _ = notify(tmp_path, monkeypatch, {**BOTH, "teams/demo.yaml": head}, bot_body("ann", 36))
+    assert comments == [
+        "Done. Access now, through their teams:\n\n- @cat: no access through any product team\n"
+        f"- @kofi: Write on `demo-api`, `demo-web`; Read on `demo-infra`\n\nApproved in {URL}."
+    ]
+
+
+def test_apply_failed(tmp_path: Path, monkeypatch: Any) -> None:
+    code, comments, issues = notify(
+        tmp_path,
+        monkeypatch,
+        {**BOTH, "teams/demo.yaml": KOFI},
+        bot_body("kofi", 34),
+        fail=("PUT", "/orgs/test-org/teams/demo-developers/memberships/kofi"),
+    )
+    assert code == 1
+    assert comments == [f"Approved in {URL}, but applying it failed. DevSecOps has been told."]
+    assert issues == {}
+
+
+def test_not_a_request(tmp_path: Path, monkeypatch: Any) -> None:
+    _, comments, _ = notify(tmp_path, monkeypatch, {**BOTH, "teams/demo.yaml": KOFI}, "Reason: by hand")
+    assert comments == []
+
+
+def test_no_parent_commit(tmp_path: Path, monkeypatch: Any) -> None:
+    _, comments, _ = notify(tmp_path, monkeypatch, BOTH, bot_body("eve", 35), single=True)
+    assert comments == [
+        "Done. @eve's access now, through their teams:\n\n| Repository | Access |\n| --- | --- |\n"
+        f"| `pilot-api` | Read |\n| `pilot-missing` | Read |\n\nApproved in {URL}."
+    ]
+
+
+def test_bad_sha_is_refused(tmp_path: Path, monkeypatch: Any) -> None:
+    r = run("cli", ["apply", "--notify", "--upload-pack=x"], make_repo(tmp_path, BOTH), FakeGitHub(), monkeypatch)
+    assert r.code == 2
+
+
+HUMAN = [
+    {
+        "id": 1,
+        "user": {"login": "bot", "type": "Bot"},
+        "body": "<!-- access-plan -->\nplan",
+        "created_at": "2026-01-01T00:00:00Z",
+    },
+    {
+        "id": 2,
+        "user": {"login": "ann", "type": "User"},
+        "body": "Not needed\nsecond line",
+        "created_at": "2026-01-02T00:00:00Z",
+    },
+    {"id": 3, "user": {"login": "bob", "type": "User"}, "body": "Agree.", "created_at": "2026-01-03T00:00:00Z"},
+    {"id": 4, "user": {"login": "cat", "type": "User"}, "body": "  ", "created_at": "2026-01-04T00:00:00Z"},
+    {
+        "id": 5,
+        "user": {"login": "dan", "type": "User"},
+        "body": "<!-- access-plan -->x",
+        "created_at": "2026-01-05T00:00:00Z",
+    },
+]
+
+
+def declined(
+    tmp_path: Path, monkeypatch: Any, pull: Pull, comments: list[dict[str, Any]]
+) -> tuple[list[str], dict[Any, Any]]:
+    g = FakeGitHub("test-org")
+    g.add_pull("github-access", pull)
+    g.comments[("github-access", pull.number)] = list(comments)
+    run("cli", ["declined", str(pull.number)], make_repo(tmp_path, BOTH), g, monkeypatch)
+    said = [c["body"] for (repo, _), cs in g.comments.items() if repo == "access-requests" for c in cs]
+    return said, g.issues
+
+
+def test_declined_quotes_the_latest_human_comment(tmp_path: Path, monkeypatch: Any) -> None:
+    said, issues = declined(tmp_path, monkeypatch, Pull(41, "access-bot[bot]", "Bot", bot_body("kofi", 51)), HUMAN)
+    assert said == ["Declined by @bob in https://github.com/test-org/github-access/pull/41:\n\n> Agree."]
+    assert issues == {
+        ("access-requests", 51): {
+            "labels": ["access-request", "declined"],
+            "state": "closed",
+            "state_reason": "not_planned",
+        }
+    }
+
+
+def test_declined_without_a_reason(tmp_path: Path, monkeypatch: Any) -> None:
+    said, _ = declined(tmp_path, monkeypatch, Pull(42, "access-bot[bot]", "Bot", bot_body("kofi", 52)), HUMAN[:1])
+    assert said == [
+        "Declined in https://github.com/test-org/github-access/pull/42 with no reason given. "
+        "Ask the product's admins, or open a new request."
+    ]
+
+
+@pytest.mark.parametrize(
+    "pull", [Pull(43, "b[bot]", "Bot", bot_body("kofi", 53), merged_at="x"), Pull(44, "cat", "User", "Reason: x")]
+)
+def test_declined_does_nothing_for_merged_or_non_requests(tmp_path: Path, monkeypatch: Any, pull: Pull) -> None:
+    assert declined(tmp_path, monkeypatch, pull, HUMAN) == ([], {})
+
+
+def test_declined_with_a_review(tmp_path: Path, monkeypatch: Any) -> None:
+    """Reviews carry submitted_at, not created_at: the original stopped with KeyError here."""
+    review = {
+        "user": {"login": "ann", "type": "User"},
+        "body": "No.",
+        "state": "COMMENTED",
+        "submitted_at": "2026-01-09T00:00:00Z",
+    }
+    said, _ = declined(tmp_path, monkeypatch, Pull(45, "b[bot]", "Bot", bot_body("kofi", 55), reviews=[review]), HUMAN)
+    assert said == ["Declined by @ann in https://github.com/test-org/github-access/pull/45:\n\n> No."]
+
+
+def test_declined_multi_line_reason_is_quoted(tmp_path: Path, monkeypatch: Any) -> None:
+    said, _ = declined(tmp_path, monkeypatch, Pull(46, "b[bot]", "Bot", bot_body("kofi", 56)), HUMAN[:2])
+    assert said == [
+        "Declined by @ann in https://github.com/test-org/github-access/pull/46:\n\n> Not needed\n> second line"
+    ]

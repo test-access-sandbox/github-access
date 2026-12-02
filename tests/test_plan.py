@@ -1,0 +1,265 @@
+"""plan and apply: what changes GitHub, in what order, and how few API calls it takes to find out."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ghaccess.github import GitHubClient
+from ghaccess.plan import diff
+from ghaccess.state import OrgState, TeamState
+
+from fake_github import FakeGitHub, Pull
+from helpers import BOTH, CONFIG, DEMO, PILOT, drift_org, edit, make_repo, run
+
+GOLDEN = Path(__file__).parent / "golden"
+CFG = yaml.safe_load(CONFIG)
+
+
+def files_of(**texts: str) -> dict[str, Any]:
+    return {f"teams/{k}.yaml": yaml.safe_load(v) for k, v in texts.items()}
+
+
+def test_plan_golden(tmp_path: Path, monkeypatch: Any) -> None:
+    """The plan for an org that drifted in every way, exactly as the original access.py wrote it."""
+    r = run("cli", ["plan"], make_repo(tmp_path, BOTH), drift_org(), monkeypatch)
+    assert r.code == 0
+    assert r.out == (GOLDEN / "plan_drift.md").read_text()
+    assert r.summary == r.out
+    assert r.writes == []
+
+
+def test_plan_comment_created_then_updated(tmp_path: Path, monkeypatch: Any) -> None:
+    root, g = make_repo(tmp_path, BOTH), drift_org()
+    g.add_pull("github-access", Pull(7, "ann"))
+    first = run("cli", ["plan", "--comment-pr", "7"], root, g, monkeypatch)
+    assert [w.split(" {")[0] for w in first.writes] == ["POST /repos/test-org/github-access/issues/7/comments"]
+    body = g.comments[("github-access", 7)][0]["body"]
+    assert body.startswith("<!-- access-plan -->\n### What merging this changes in GitHub\n")
+    assert body.endswith(
+        "\n\n<sub>Compared with GitHub as it is now. Updated on every push to this pull request.</sub>"
+    )
+    second = run("cli", ["plan", "--comment-pr", "7"], root, g, monkeypatch)
+    assert [w.split(" {")[0] for w in second.writes] == [
+        f"PATCH /repos/test-org/github-access/issues/comments/{g.comments[('github-access', 7)][0]['id']}"
+    ]
+
+
+def test_apply_golden_then_nothing_left(tmp_path: Path, monkeypatch: Any) -> None:
+    root, g = make_repo(tmp_path, BOTH), drift_org()
+    r = run("cli", ["apply"], root, g, monkeypatch)
+    assert r.code == 0
+    assert r.writes == (GOLDEN / "apply_drift_writes.txt").read_text().splitlines()
+    assert r.out.startswith("done: Move team `demo-developers` under `demo`\ndone: Create team `demo-maintainers`")
+    assert r.summary.startswith("### Applied\n\n- Move team `demo-developers` under `demo`\n")
+    again = run("cli", ["plan"], root, g, monkeypatch)
+    assert "Nothing: GitHub already matches the files." in again.out
+    assert "**Held (additive mode): what `mode: enforce` would remove**" in again.out
+    assert run("cli", ["apply"], root, g, monkeypatch).writes == []
+
+
+def test_apply_carries_on_after_a_failure(tmp_path: Path, monkeypatch: Any) -> None:
+    g = drift_org()
+    g.teams["demo-developers"].members.pop("cat")
+    g.fail[("PUT", "/orgs/test-org/teams/demo-developers/memberships/cat")] = [422]
+    r = run("cli", ["apply"], make_repo(tmp_path, BOTH), g, monkeypatch)
+    assert r.code == 1
+    failed = 'FAILED: Add @cat to `demo-developers`: PUT /orgs/test-org/teams/demo-developers/memberships/cat: HTTP 422 {"message": "injected 422"}'
+    assert failed in r.out.splitlines()
+    assert r.out.splitlines()[-1] == "done: Invite outside collaborator @dave-ext to `demo-web` with Read"
+    assert r.summary.rstrip().endswith("- Failed: " + failed.removeprefix("FAILED: "))
+
+
+def test_apply_carries_on_when_a_parent_team_cannot_be_created(tmp_path: Path, monkeypatch: Any) -> None:
+    """The original stopped with KeyError: its children's steps now fail, and the rest still runs."""
+    g = drift_org()
+    g.teams.pop("demo")
+    g.fail[("POST", "/orgs/test-org/teams")] = [422]
+    r = run("cli", ["apply"], make_repo(tmp_path, BOTH), g, monkeypatch)
+    assert r.code == 1
+    lines = r.out.splitlines()
+    assert lines[0].startswith("FAILED: Create team `demo`: POST /orgs/test-org/teams: HTTP 422")
+    assert (
+        "FAILED: Create team `demo-maintainers` under `demo`: POST /orgs/test-org/teams: team `demo` does not exist"
+        in lines
+    )
+    assert "done: Create team `pilot-admins` under `pilot`" in lines
+    assert lines[-1] == "done: Invite outside collaborator @dave-ext to `demo-web` with Read"
+
+
+def test_created_parent_id_is_used_for_children(tmp_path: Path, monkeypatch: Any) -> None:
+    g = drift_org()
+    for slug in ("demo", "demo-developers", "demo-admins"):
+        g.teams.pop(slug)
+    run("cli", ["apply"], make_repo(tmp_path, BOTH), g, monkeypatch)
+    demo_id = g.teams["demo"].id
+    for child in ("demo-developers", "demo-maintainers", "demo-admins"):
+        assert g.teams[child].parent == "demo"
+    posts = [c.body for c in g.calls if c.method == "POST" and c.path == "/orgs/test-org/teams"]
+    assert posts[0] == {"name": "demo", "privacy": "closed"}
+    assert {p["parent_team_id"] for p in posts[1:4]} == {demo_id}
+
+
+def test_additive_holds_removals_enforce_makes_them(tmp_path: Path, monkeypatch: Any) -> None:
+    enforced = edit(PILOT, "product: pilot\n", "product: pilot\nmode: enforce\n")
+    held = run("cli", ["plan"], make_repo(tmp_path / "a", BOTH), drift_org(), monkeypatch).out
+    made = run(
+        "cli", ["plan"], make_repo(tmp_path / "b", {**BOTH, "teams/pilot.yaml": enforced}), drift_org(), monkeypatch
+    ).out
+    removals = [
+        "Remove @alice from `pilot` (not in the file)",
+        "Remove `old-pilot` from `pilot-api` (now Write; not in any file)",
+        "Remove the direct grant of @zed on `pilot-api` (admin)",
+        "Cancel the invitation of @yan to `pilot-api`",
+    ]
+    held_part = held.split("**Held")[1]
+    for line in removals:
+        assert f"- {line}" in held_part
+        assert f"- {line}" in made
+    assert "**Held" not in made
+    assert "Additive mode:" not in made
+
+
+def test_diff_is_pure() -> None:
+    """The plan can be worked out from a hand-made state, with no GitHub at all."""
+    now = OrgState(
+        members={"ann", "bob", "dan", "cat", "x"},
+        owners={"bob"},
+        teams={
+            "demo": TeamState(1, None, {}),
+            "demo-developers": TeamState(2, "demo", {"cat": "MEMBER"}),
+            "demo-maintainers": TeamState(3, "demo", {"dan": "MEMBER"}),
+            "demo-admins": TeamState(4, "demo", {"ann": "MEMBER", "bob": "MAINTAINER"}),
+            "everyone": TeamState(5, None, dict.fromkeys(("ann", "bob", "dan", "cat", "x"), "MEMBER")),
+        },
+        existing_repos={"demo-api", "demo-infra", "demo-web", "access-requests", "github-access"},
+        repos={
+            "demo-api": {
+                "demo": "pull",
+                "demo-developers": "push",
+                "demo-maintainers": "maintain",
+                "demo-admins": "admin",
+            },
+            "demo-infra": {
+                "demo": "pull",
+                "demo-maintainers": "maintain",
+                "demo-admins": "admin",
+                "demo-developers": "pull",
+            },
+            "demo-web": {
+                "demo": "pull",
+                "demo-developers": "push",
+                "demo-maintainers": "maintain",
+                "demo-admins": "admin",
+            },
+            "access-requests": {"everyone": "pull"},
+            "github-access": {"demo-admins": "push"},
+        },
+        direct={"demo-api": {"bob-ext": "write"}, "demo-infra": {}, "demo-web": {}},
+        invites={"demo-api": {}, "demo-infra": {}, "demo-web": {"dave-ext": 9}},
+    )
+    p = diff(CFG, files_of(demo=DEMO), now)
+    assert [s.description for s in p.steps] == []
+    assert p.held == []
+    assert p.notes == [
+        "@ghost is not a member of test-org, so is not added to `demo-developers`. Invite them to the org first."
+    ]
+
+
+def test_inherited_access_and_keep_teams_are_left_alone(tmp_path: Path, monkeypatch: Any) -> None:
+    out = run("cli", ["plan"], make_repo(tmp_path, BOTH), drift_org(), monkeypatch).out
+    assert "`demo-developers` from `demo-infra`" not in out  # Read through its parent `demo`
+    assert "- `legacy-keep` keeps Read on `demo-api` (keep_teams in config.yaml)." in out
+    assert "random" not in out  # the access repository: only our grants, never removals
+
+
+def test_large_team_is_read_in_full(tmp_path: Path, monkeypatch: Any) -> None:
+    """The original read the first 100 members of each team, so it re-added everyone else on every run."""
+    g = drift_org(n_members=250)
+    g.teams["everyone"].members = dict.fromkeys(g.members, "MEMBER")
+    out = run("cli", ["plan"], make_repo(tmp_path, BOTH), g, monkeypatch).out
+    assert "to `everyone`" not in out
+
+
+def scale_org(teams: int, repos: int, members: int, products: int) -> tuple[FakeGitHub, dict[str, str]]:
+    """A large org, with `products` product files of 4 teams and 3 repositories each, already applied."""
+    g = FakeGitHub("test-org")
+    g.members = {f"u{i:03d}" for i in range(members)}
+    g.add_team("everyone", None, dict.fromkeys(g.members, "MEMBER"))
+    for i in range(teams):
+        g.add_team(f"legacy-{i:03d}")
+    for i in range(repos):
+        g.add_repo(f"repo-{i:04d}")
+    g.add_repo("access-requests", teams={"everyone": "pull"})
+    g.add_repo("github-access")
+    files = {}
+    for p in range(products):
+        name = f"prod{p:02d}"
+        rs = [f"{name}-api", f"{name}-web", f"{name}-infra"]
+        files[f"teams/{name}.yaml"] = yaml.safe_dump(
+            {
+                "product": name,
+                "infrastructure": [rs[2]],
+                "people": {"u001": "u1@example.com", "u002": "u2@example.com"},
+                "teams": {
+                    name: {"permission": "read", "repositories": rs, "members": ["u002"]},
+                    f"{name}-developers": {
+                        "parent": name,
+                        "permission": "write",
+                        "repositories": rs[:2],
+                        "members": [],
+                    },
+                    f"{name}-maintainers": {
+                        "parent": name,
+                        "permission": "maintain",
+                        "repositories": rs,
+                        "members": [],
+                    },
+                    f"{name}-admins": {"parent": name, "permission": "admin", "repositories": rs, "members": ["u001"]},
+                },
+            }
+        )
+        g.add_team(name, None, {"u002": "MEMBER"})
+        for suffix in ("-developers", "-maintainers", "-admins"):
+            g.add_team(name + suffix, name, {"u001": "MEMBER"} if suffix == "-admins" else {})
+        for r in rs:
+            perms = {name: "pull", f"{name}-maintainers": "maintain", f"{name}-admins": "admin"}
+            if r != rs[2]:
+                perms[f"{name}-developers"] = "push"
+            g.add_repo(r, teams=perms)
+        g.repos["github-access"].teams[f"{name}-admins"] = "push"
+    return g, files
+
+
+def test_plan_api_calls_at_scale(tmp_path: Path, monkeypatch: Any) -> None:
+    """240 members, 400 teams, 1200 repositories, 10 products: no call per org team or per org repository."""
+    g, files = scale_org(teams=400, repos=1200, members=240, products=10)
+    r = run("cli", ["plan"], make_repo(tmp_path, files), g, monkeypatch)
+    assert "Nothing: GitHub already matches the files." in r.out, r.out
+    graphql = [c for c in g.calls if c.path == "/graphql"]
+    # members (3 pages) + owners (1) + teams (41 / 25 = 2 queries, + 2 more pages for `everyone`)
+    # + repositories (32 / 50 = 1 query) + 3 calls per managed repository (30) + 1 per special repository (2)
+    assert len(graphql) == 5
+    assert r.reads == 3 + 1 + 5 + 30 * 3 + 2
+    assert not any(
+        c.path.startswith("/orgs/test-org/repos") or c.path.startswith("/orgs/test-org/teams?") for c in g.calls
+    )
+
+
+def test_team_and_repo_lookups_are_batched() -> None:
+    from ghaccess.state import existing_repos, fetch_teams
+
+    g = FakeGitHub("test-org")
+    for i in range(60):
+        g.add_team(f"t{i:02d}", members={"a": "MEMBER"})
+    g.add_repo("Exact")
+    gh = GitHubClient("t", transport=g)
+    teams = fetch_teams(gh, "test-org", [f"t{i:02d}" for i in range(60)] + ["missing"])
+    assert len(teams) == 60
+    assert len(g.calls) == 3  # 61 teams, 25 per query
+    assert existing_repos(gh, "test-org", ["Exact", "exact", "nope"]) == {"Exact"}  # names compared exactly
+    body = json.dumps([c.body for c in g.calls])
+    assert "missing" in body
