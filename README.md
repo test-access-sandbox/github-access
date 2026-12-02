@@ -56,7 +56,43 @@ Outside collaborators get a new invitation.
 ## Run it by hand
 
 ```
-pip install pyyaml
+pip install --require-hashes -r requirements.txt
 python scripts/access.py check                 # the rules
 GH_TOKEN=... python scripts/access.py plan     # what apply would change
+python scripts/access.py --help                # every command
 ```
+
+## Layout
+
+```
+scripts/access.py, snapshot.py, restore.py   entry points, as the workflows call them
+scripts/ghaccess/
+  github.py     the GitHub client: token, pagination, retries, rate limits, timeouts, GitHubError
+  model.py      reading config.yaml and teams/*.yaml; what access a file gives
+  rules.py      check: the rules above
+  state.py      what GitHub looks like now (only the teams and repositories the files name)
+  plan.py       the changes that make GitHub match the files, and applying them
+  changes.py    whose access goes up or down between two versions of the files
+  approval.py   who may approve a pull request; automatic approval of low-risk changes
+  notify.py     comments on the request issues after apply, or when a pull request is declined
+  cli.py        the commands
+tests/          pytest, against an in-memory GitHub (tests/fake_github.py)
+```
+
+The workflows need the repository variable `APP_ID` and secret `APP_PRIVATE_KEY` (the access App), and
+`REQUEST_REPO` when the request repository is not called `access-requests`.
+
+## Development
+
+Python 3.10 or later.
+
+```
+python -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r requirements-dev.txt
+pytest                      # tests: no network, no token
+ruff check . && ruff format --check .
+mypy                        # strict
+```
+
+`checks` runs the same on every pull request. Dependencies are pinned with hashes; to change one, edit
+`requirements.in` or `requirements-dev.in` and run the `pip-compile` line at the top of the matching `.txt`.
