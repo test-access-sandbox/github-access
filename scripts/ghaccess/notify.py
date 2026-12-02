@@ -120,8 +120,9 @@ def declined(gh: GitHubClient, cfg: Config, n: int) -> None:
     number, _ = request_of(cfg, pr)
     if not number:
         return
+    # Comments have created_at; reviews have submitted_at instead.
     said = [
-        (c["created_at"], c["user"]["login"], c.get("body") or "")
+        (c.get("created_at") or c.get("submitted_at") or "", c["user"]["login"], c.get("body") or "")
         for c in gh.paginate(path("repos", org, repo, "issues", n, "comments"))
         + gh.paginate(path("repos", org, repo, "pulls", n, "reviews"))
         if c["user"]["type"] != "Bot" and (c.get("body") or "").strip() and PLAN_MARK not in (c.get("body") or "")
