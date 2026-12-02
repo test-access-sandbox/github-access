@@ -18,12 +18,10 @@ from .model import RANK, Config, Files, access_of, admins_of, files_at
 from .origin import app_made, by_app, login_of, request_of
 
 
-def trusted_asker(by_app: bool, app_only: bool, author: str, requester: str | None, pushers: set[str]) -> str | None:
+def trusted_asker(by_app: bool, app_only: bool, requester: str | None) -> str | None:
     """Whose request this is, when that is certain: the author of the request issue, for a pull request only the
-    App wrote; the author of a person's pull request, when nobody else pushed to it. Otherwise None."""
-    if by_app:
-        return requester if app_only else None
-    return author if pushers <= {author} else None
+    App wrote. Otherwise None: a commit anyone else made can name any author, so who pushed is not known."""
+    return requester if by_app and app_only else None
 
 
 def automatic(
@@ -99,20 +97,18 @@ def approval(cfg: Config, files: Files, n: int, base: str, head: str, gh: GitHub
     from_app = by_app(cfg, pr)
     number, asked_by = request_of(gh, cfg, pr)
     requester = asked_by or author
-    pushers: set[str] = set()
-    unlinked = False  # a commit by an email address no GitHub account claims
+    pushers: set[str] = set()  # the accounts named in commits the App did not make: what the commits say
+    unknown = False  # a commit the App did not make: who pushed it can't be known, author lines are free text
     commits = gh.paginate(path("repos", org, repo, "pulls", n, "commits"))
     for c in commits:
         if app_made(cfg, c):
             continue
+        unknown = True
         for k in ("author", "committer"):
             who = login_of(c.get(k))
             if who and who != "web-flow":
                 pushers.add(who)
-            elif not who and k == "author":
-                unlinked = True
-    app_only = not pushers and not unlinked
-    trusted = None if unlinked else trusted_asker(from_app, app_only, author, asked_by, pushers)
+    trusted = trusted_asker(from_app, not unknown, asked_by)
     gaining = raised(before, files)
     conflicted = {requester} | pushers | gaining
 
@@ -165,13 +161,14 @@ def approval(cfg: Config, files: Files, n: int, base: str, head: str, gh: GitHub
         rows.append(f"| {', '.join(f'`{p}`' for p in products)} | nobody needed: {auto} | approved automatically |")
 
     blocked = sorted(approved & conflicted)
-    pushed = ["@" + p for p in sorted(pushers)] + (["an author with no GitHub account"] if unlinked else [])
+    named = f" (the commits name {', '.join('@' + p for p in sorted(pushers))})" if pushers else ""
+    pushed = f"unknown, not only the bot{named}: a reviewer must approve" if unknown else "the bot only"
     lines = [
         f"### Independent approval: {'passed' if ok else 'waiting'}",
         "",
         f"- Asked by @{requester}",
         f"- Access goes up for: {', '.join('@' + g for g in sorted(gaining)) or 'nobody'}",
-        f"- Pushed by: {', '.join(pushed) or 'the bot only'}",
+        f"- Pushed by: {pushed}",
         "",
         "| Changed | Who may approve | Approved by |",
         "| --- | --- | --- |",

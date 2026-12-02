@@ -164,7 +164,7 @@ def test_other_files_need_the_backup_team(tmp_path: Path, monkeypatch: Any) -> N
         "| `teams/demo.yaml` | admins: @ann, @bob | waiting |\n| `README.md` | backup team: @godc, @owner1 | @godc |"
         in r.out
     )
-    assert "- Pushed by: @cat" in r.out
+    assert "- Pushed by: unknown, not only the bot (the commits name @cat): a reviewer must approve" in r.out
 
 
 def test_no_reason_and_no_status(tmp_path: Path, monkeypatch: Any) -> None:
@@ -324,6 +324,47 @@ def test_a_commit_the_app_did_not_make_makes_it_a_persons_pull_request(
     assert "approved automatically" not in r.out
     assert "- Pushed by: the bot only" not in r.out
     assert g.statuses[0]["state"] == "failure"
+
+
+def test_a_pushed_commit_naming_an_admin_still_needs_someone_else(tmp_path: Path, monkeypatch: Any) -> None:
+    """Anyone with Write pushes a commit whose author line says bob (an admin). Who pushed is unknown: nothing
+    is automatic, ann (who asked) and eve (who gains) never count, and bob, named as a pusher, doesn't either."""
+    forged = {"author": {"login": "bob", "type": "User"}, "committer": {"login": "bob", "type": "User"}}
+    reviews = [{"user": {"login": u}, "state": "APPROVED"} for u in ("ann", "bob", "eve")]
+    pull = bot_pull(12, "ann", commits=[*BOT_COMMITS, forged], reviews=reviews)
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert "approved automatically" not in r.out
+    assert "Not counted: @ann, @bob, @eve" in r.out
+    assert "| `teams/demo.yaml` | backup team: @godc, @owner1 | waiting |" in r.out
+    assert g.statuses[0]["state"] == "failure"
+
+
+def test_a_renamed_branch_is_not_the_request_it_names(tmp_path: Path, monkeypatch: Any) -> None:
+    """The App's pull request for request 5 has its branch renamed to request-6, which ann opened: without the
+    App's comment on issue 6 naming the pull request, it is nobody's request and has no reason."""
+    pull = bot_pull(12, "ann", request=6, linked=False)
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert "- Asked by @ann" not in r.out
+    assert "approved automatically" not in r.out
+    assert g.statuses[0]["state"] == "failure"
+
+
+def test_only_the_apps_comment_naming_this_pull_request_confirms_it(monkeypatch: Any) -> None:
+    from ghaccess.github import GitHubClient
+    from ghaccess.origin import confirmed
+
+    monkeypatch.setenv("APP_SLUG", "access-bot")
+    g = FakeGitHub("test-org")
+    pr = g.add_pull("github-access", bot_pull(12, "ann", linked=False)).json("github-access", "test-org")
+    cfg = {"org": "test-org", "request_repo": "access-requests"}
+    gh = GitHubClient("t", transport=g)
+    other = "https://github.com/test-org/github-access/pull/1"
+    g.comments[("access-requests", 5)] = [{"user": {"login": APP}, "body": f"Pull request opened: {other}2x"}]
+    assert not confirmed(gh, cfg, 5, pr)  # pull/12x is not pull/12
+    g.comments[("access-requests", 5)][0]["body"] = f"Pull request opened: {pr['html_url']}\n"
+    assert confirmed(gh, cfg, 5, pr)
+    g.comments[("access-requests", 5)][0]["user"] = {"login": "ann"}  # a person can paste the link: not the App
+    assert not confirmed(gh, cfg, 5, pr)
 
 
 def test_the_apps_own_request_is_automatic(tmp_path: Path, monkeypatch: Any) -> None:

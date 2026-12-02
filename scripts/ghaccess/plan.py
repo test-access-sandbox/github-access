@@ -36,13 +36,24 @@ class Step:
     creates_team: str | None = None  # remember the new team's id, for its child teams
 
 
+@dataclass(frozen=True)
+class Blocker:
+    """A note that means part of the files could not be applied: someone not in the org, a missing repository."""
+
+    note: str
+    login: str | None = None
+    repo: str | None = None
+
+
 @dataclass
 class Plan:
     steps: list[Step] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     held: list[str] = field(default_factory=list)
     team_ids: dict[str, int] = field(default_factory=dict)  # existing teams; apply adds the ones it creates
-    refused: list[str] = field(default_factory=list)  # why this plan must not be applied
+    refused: list[str] = field(default_factory=list)  # why some products' changes must not be applied
+    refused_products: set[str] = field(default_factory=set)  # those products
+    blockers: list[Blocker] = field(default_factory=list)  # notes that mean a change could not be made
 
 
 def desired(
@@ -76,12 +87,13 @@ def desired(
     return teams, managed, outside, modes
 
 
-def plan(cfg: Config, files: Files, gh: GitHubClient, before: Files | None = None) -> Plan:
+def plan(cfg: Config, files: Files, gh: GitHubClient, before: Files | None = None, where: str = "on main") -> Plan:
     """Read GitHub and work out the changes that make it match the files.
 
-    With `before` (the files on main), a team that is new in the files but already exists in GitHub is refused:
-    taking it over would keep whoever is in it and whatever it reaches. The backup team adopts such a team on
-    purpose, by naming it in config.yaml `adopt_teams`.
+    With `before` (the files on main, or as last applied), a team that is new in the files but already exists in
+    GitHub is refused: taking it over would keep whoever is in it and whatever it reaches. The backup team
+    adopts such a team on purpose, by naming it in config.yaml `adopt_teams`. A refusal concerns the product
+    that declares the team: `refused_products`.
     """
     teams_d, managed, _, _ = desired(cfg, files, [])
     now = current(cfg, managed, [*teams_d, *([cfg["backup_team"]] if cfg.get("backup_team") else [])], gh)
@@ -89,13 +101,15 @@ def plan(cfg: Config, files: Files, gh: GitHubClient, before: Files | None = Non
     if before is not None:
         declared = {t for d in before.values() for t in d.get("teams") or {}}
         adopt = {str(t) for t in cfg.get("adopt_teams") or []}
+        product_of = {t: str(d.get("product")) for d in files.values() for t in d.get("teams") or {}}
         for slug in sorted(set(teams_d) - declared - {cfg["everyone_team"]} - adopt):
             if slug in now.teams:
                 out.refused.append(
-                    f"Team `{slug}` already exists in GitHub and is in no product file on main. Taking it over "
+                    f"Team `{slug}` already exists in GitHub and is in no product file {where}. Taking it over "
                     f"would keep its members and access. If that is intended, the `{cfg.get('backup_team')}` team "
                     f"adds `{slug}` to `adopt_teams` in config.yaml first."
                 )
+                out.refused_products.add(product_of[slug])
     return out
 
 
@@ -155,9 +169,9 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
         current_members = now.teams[slug].members if slug in now.teams else {}
         for login in sorted(wanted - set(current_members)):
             if login not in now.members:
-                out.notes.append(
-                    f"@{login} is not a member of {org}, so is not added to `{slug}`. Invite them to the org first."
-                )
+                note = f"@{login} is not a member of {org}, so is not added to `{slug}`. Invite them to the org first."
+                out.notes.append(note)
+                out.blockers.append(Blocker(note, login=login))
                 continue
             out.steps.append(
                 Step(
@@ -195,6 +209,7 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
     for r in sorted(managed | special):
         if r not in now.existing_repos:
             out.notes.append(f"Repository `{r}` does not exist in {org}.")
+            out.blockers.append(Blocker(out.notes[-1], repo=r))
             continue
         want_teams = {s: t.repos[r] for s, t in teams_d.items() if r in t.repos}
         have_teams = now.repos.get(r, {})
@@ -292,6 +307,22 @@ def run_step(gh: GitHubClient, step: Step, team_ids: dict[str, int]) -> None:
     data = gh.request(step.method, step.path, body).data
     if step.creates_team:
         team_ids[step.creates_team] = data["id"]
+
+
+def without(the_plan: Plan, products: set[str], files: Files) -> Plan:
+    """The plan without the steps that change any of `products`: a refusal holds back that product only."""
+    if not products:
+        return the_plan
+    keep = [s for s in the_plan.steps if not products_of(s, files) & products]
+    return Plan(
+        keep,
+        the_plan.notes,
+        the_plan.held,
+        the_plan.team_ids,
+        the_plan.refused,
+        the_plan.refused_products,
+        the_plan.blockers,
+    )
 
 
 @dataclass

@@ -13,7 +13,7 @@ from ghaccess.plan import diff
 from ghaccess.state import OrgState, TeamState
 
 from fake_github import FakeGitHub, Pull
-from helpers import BOTH, CONFIG, DEMO, PILOT, drift_org, edit, make_repo, run
+from helpers import BOTH, CONFIG, DEMO, PILOT, drift_org, edit, git, join, make_repo, run
 
 GOLDEN = Path(__file__).parent / "golden"
 CFG = yaml.safe_load(CONFIG)
@@ -321,9 +321,65 @@ def test_an_existing_team_is_not_taken_over(tmp_path: Path, monkeypatch: Any) ->
         "`adopt_teams` in config.yaml first.\n"
     )
     assert "### Refused" in g.comments[("github-access", 7)][0]["body"]
-    applied = run("cli", ["apply", "--base", "HEAD~1"], root, g, monkeypatch)
-    assert applied.code == 1
-    assert applied.writes == []
+
+
+def test_apply_compares_with_the_last_commit_applied(tmp_path: Path, monkeypatch: Any) -> None:
+    """The pull request's checks passed before `demo-old` was made by hand. apply compares with the commit it last
+    applied (the tag), not with whatever started it: `demo-old` is refused, demo's changes wait, pilot's go ahead,
+    and the tag stays where it was."""
+    pilot = join(PILOT, "    members: [eve]", "kofi")
+    head = {"teams/demo.yaml": NEW_TEAM.replace("old-team", "demo-old"), "teams/pilot.yaml": pilot}
+    root = make_repo(tmp_path, BOTH, head, True)
+    g = drift_org()
+    run("cli", ["apply"], make_repo(tmp_path / "before", BOTH), g, monkeypatch)
+    g.tags["access-applied"] = git(root, "rev-parse", "HEAD~1")
+    g.add_team("demo-old")
+    r = run("cli", ["apply"], root, g, monkeypatch)
+    assert r.code == 1
+    assert "REFUSED: Team `demo-old` already exists in GitHub and is in no product file applied before." in r.out
+    assert r.writes == ['PUT /orgs/test-org/teams/pilot/memberships/kofi {"role": "member"} [app-token]']
+    assert "- Not applied: Team `demo-old` already exists" in r.summary
+    assert g.tags["access-applied"] == git(root, "rev-parse", "HEAD~1")
+    (root / "config.yaml").write_text(CONFIG + "adopt_teams: [demo-old]\n")
+    git(root, "commit", "-qam", "adopt demo-old")
+    again = run("cli", ["apply"], root, g, monkeypatch)
+    assert again.code == 0
+    assert any("demo-old" in w for w in again.writes)
+    assert g.tags["access-applied"] == git(root, "rev-parse", "HEAD")
+
+
+def test_the_first_apply_takes_over_only_the_teams_in_adopt_teams(tmp_path: Path, monkeypatch: Any) -> None:
+    """No tag yet: nothing was ever applied, so every team that already exists is someone else's until the
+    backup team lists it. The run makes no change to products with such a team, and makes no tag."""
+    g = drift_org()
+    g.bootstrapped = False
+    root = make_repo(tmp_path, BOTH)
+    r = run("cli", ["apply"], root, g, monkeypatch)
+    assert r.code == 1
+    assert "REFUSED: Team `demo` already exists" in r.out
+    assert "REFUSED: Team `pilot` already exists" in r.out
+    assert not [w for w in r.writes if "/teams/demo" in w or "/teams/pilot" in w]
+    assert g.tags == {}
+    adopt = "adopt_teams: [demo, demo-developers, demo-admins, pilot]\n"
+    (root / "config.yaml").write_text(CONFIG + adopt)
+    git(root, "commit", "-qam", "adopt")
+    ok = run("cli", ["apply"], root, g, monkeypatch)
+    assert ok.code == 0, ok.out
+    assert ok.writes[-1] == (
+        'POST /repos/test-org/github-access/git/refs {"ref": "refs/tags/access-applied", "sha": '
+        f'"{git(root, "rev-parse", "HEAD")}"}} [app-token]'
+    )
+
+
+def test_the_tag_is_written_with_its_own_token(tmp_path: Path, monkeypatch: Any) -> None:
+    g = drift_org()
+    root = make_repo(tmp_path, BOTH, {**BOTH, "teams/pilot.yaml": join(PILOT, "    members: [eve]", "kofi")}, True)
+    r = run("cli", ["apply"], root, g, monkeypatch, env={"APPLIED_TOKEN": "tag-token"})
+    assert r.code == 0
+    assert [w for w in r.writes if "/git/" in w] == [
+        f'PATCH /repos/test-org/github-access/git/refs/tags/access-applied {{"force": true, "sha": '
+        f'"{git(root, "rev-parse", "HEAD")}"}} [tag-token]'
+    ]
 
 
 def test_a_team_named_in_adopt_teams_is_taken_over(tmp_path: Path, monkeypatch: Any) -> None:

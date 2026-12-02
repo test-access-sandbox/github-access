@@ -44,17 +44,23 @@ jobs:
           permission-pull-requests: read
           permission-issues: write
 
+      # A second token, for this repository only: read and move the tag that marks the commit last applied in
+      # full (config.yaml `applied_tag`). Every run compares the files with that commit, so a team that already
+      # exists in GitHub and is new to the files is never taken over, whatever started the run.
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
+        id: tag
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
       # Every run tells each request whose pull request is merged into this commit and is still open, so a
       # run GitHub cancelled (it keeps one pending run) is caught up by the next one, the schedule included.
       - name: Apply
-        run: |
-          if [ -n "$BEFORE_SHA" ]; then
-            python scripts/access.py apply --notify --base "$BEFORE_SHA"
-          else
-            python scripts/access.py apply --notify
-          fi
+        run: python scripts/access.py apply --notify
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          APPLIED_TOKEN: ${{ steps.tag.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
-          # After a push: main before it, so a team new to the files that already exists is not taken over.
-          BEFORE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}

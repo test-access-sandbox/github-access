@@ -21,8 +21,10 @@ on the next run.
    access goes up. When no admin is left, the backup team approves. The backup team also approves changes
    outside `teams/`, new or removed product files, and any change to what a product is: a repository added, a
    new team, or a team moved under another parent.
-5. After that approval, merge. `apply` makes GitHub match the files and tells the requester. It also runs every
-   morning, undoing anything changed by hand, and catching up on any request a skipped run did not tell.
+5. After that approval, merge. `apply` makes GitHub match the files and tells the requester: done, or what is
+   still missing (someone not in the org, a repository that does not exist), or that applying failed. It also
+   runs every morning, undoing anything changed by hand, and catching up on any request a skipped run did not
+   tell. Each notice is posted once, even when a run fails half way.
 
 Closing a pull request with a comment declines it: the requester sees the latest comment of a product admin or
 of the backup team.
@@ -65,7 +67,11 @@ Outside collaborators get a new invitation.
 - A login appears once, whatever its capitals.
 - Product files and config.yaml are plain files, not symbolic links.
 - A team that is new to the files but already exists in GitHub is refused unless config.yaml `adopt_teams`
-  names it: the backup team adopts an existing team on purpose, with its members and access.
+  names it: the backup team adopts an existing team on purpose, with its members and access. `checks` compares
+  with main; `apply` compares with the commit it last applied in full, the tag `access-applied` (config.yaml
+  `applied_tag`), whatever started the run. A refusal holds back that product's changes only, and the tag
+  moves only after a run with no failure and no refusal. With no tag yet (the first run), every team that
+  already exists is refused unless `adopt_teams` names it.
 - Developers never write to the repositories listed under `infrastructure:`.
 - Everyone in a team is under `people:` with a work email.
 - A repository belongs to one product file only.
@@ -124,6 +130,9 @@ The workflows need:
   `GITHUB_TOKEN` can't post a passing status; no required approval count (independent-approval decides; it
   reads reviews through the API, so reviewers need only Read); code owner review on; no bypass but the backup
   team.
+- before the first `apply`: list the existing teams the files take over in `adopt_teams`, or create the tag
+  `access-applied` on the commit that describes them. Protect `refs/tags/access-applied` with a ruleset so that
+  only the access App may create, move or delete it.
 - team access to this repository, which `apply` keeps: the backup team Write (or more), product admins Triage (review, and decline by closing).
 
 ## Development

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 import subprocess
+from datetime import datetime, timezone
 from typing import Any
 
-from .changes import lowered, raised
+from .changes import lowered, raised, repos_of
 from .github import GitHubClient, path
 from .model import PLAN_MARK, WORD, Config, Files, access_of, admins_of, files_at, mode_of
-from .origin import login_of, request_number, request_of
+from .origin import confirmed, login_of, request_number, request_of
+from .plan import Blocker
 
 
 def no_mentions(text: str) -> str:
@@ -26,9 +28,15 @@ def tell(
     close_as: str | None = None,
     label: str | None = None,
 ) -> None:
-    """Comment on a request issue; optionally label it and close it."""
+    """Comment on a request issue, unless the same marked comment is there already (a run that failed after
+    commenting); then label it and optionally close it."""
     base = path("repos", cfg["org"], cfg["request_repo"], "issues", number)
-    gh.request("POST", f"{base}/comments", {"body": text})
+    first = text.split("\n", 1)[0]
+    already = first.startswith("<!-- access-notify ") and any(
+        (c.get("body") or "").startswith(first) for c in gh.paginate(f"{base}/comments")
+    )
+    if not already:
+        gh.request("POST", f"{base}/comments", {"body": text})
     if label:
         gh.request("PUT", f"{base}/labels", {"labels": ["access-request", label]})
     if close_as:
@@ -92,13 +100,28 @@ def applied_message(files: Files, before: Files | None, login: str | None, html_
     return text
 
 
-def notify_applied(gh: GitHubClient, cfg: Config, root: str, failed_products: set[str]) -> None:
-    """After apply: tell every request whose pull request is merged into the commit applied (HEAD) and that is
-    still open. Merges are never missed: a run that was skipped or cancelled is caught up by the next one, and
-    a request is closed once told, so it is told once.
+MAX_PAGES = 10  # closed pull requests read per run, 100 a page: back to the last applied commit, at most 1000
 
-    When apply failed for a product the request changed, its requester hears that once (label `apply-failed`)
-    and the request stays open, so the run that succeeds tells them it is done. Others are told as usual.
+
+def notify_applied(
+    gh: GitHubClient,
+    cfg: Config,
+    root: str,
+    held_products: set[str],
+    since: str | None = None,
+    blockers: list[Blocker] | tuple[Blocker, ...] = (),
+) -> None:
+    """After apply: tell every request whose pull request is merged into the commit applied (HEAD) and that is
+    still open. Merges are never missed: a run that was skipped or cancelled is caught up by the next one.
+
+    - Applying failed or was refused for a product the request changed (`held_products`): told once (label
+      `apply-failed`); the request stays open, and the run that succeeds tells them it is done.
+    - A note stands in the way of the request's own change (`blockers`: a person not in the org, a repository
+      that does not exist): told what is missing, once (label `apply-incomplete`); the request stays open.
+    - Otherwise: done, and the request is closed.
+
+    Each comment carries a marker, so a run that fails after commenting never comments twice.
+    `since` is the commit applied in full before: pull requests are read back to it (MAX_PAGES at most).
     """
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
     waiting: dict[int, dict[str, Any]] = {
@@ -106,37 +129,78 @@ def notify_applied(gh: GitHubClient, cfg: Config, root: str, failed_products: se
         for i in gh.paginate(path("repos", org, cfg["request_repo"], "issues") + "?state=open&labels=access-request")
         if not i.get("pull_request")
     }
-    if not waiting:
+    after = _committed(root, since)
+    # A request told of a failure or of something missing waits for a later run to tell it is done: read back
+    # past the last applied commit for it.
+    stuck = any(
+        {x.get("name") for x in i.get("labels") or []} & {"apply-failed", "apply-incomplete"} for i in waiting.values()
+    )
+    pulls = path("repos", org, repo, "pulls") + "?state=closed&sort=updated&direction=desc&per_page=100"
+    for page in range(1, MAX_PAGES + 1):
+        if not waiting:
+            return
+        prs = gh.get(f"{pulls}&page={page}") or []
+        for pr in prs:
+            number = request_number(cfg, pr)
+            merge = str(pr.get("merge_commit_sha") or "")
+            if number not in waiting or not pr.get("merged_at") or not SHA.match(merge) or not _applied(root, merge):
+                continue
+            if not confirmed(gh, cfg, number, pr):
+                continue
+            _tell_merged(gh, cfg, root, waiting.pop(number), pr, merge, held_products, blockers)
+        # Sorted by last update: every pull request merged after `since` was updated after it too.
+        older = after is not None and _when(str(prs[-1].get("updated_at") or "")) < after if prs else False
+        if len(prs) < 100 or (older and not stuck):
+            return  # the last page, or a page older than the last applied commit
+
+
+def _tell_merged(
+    gh: GitHubClient,
+    cfg: Config,
+    root: str,
+    issue: dict[str, Any],
+    pr: dict[str, Any],
+    merge: str,
+    held_products: set[str],
+    blockers: list[Blocker] | tuple[Blocker, ...],
+) -> None:
+    number = issue["number"]
+    login = login_of(issue.get("user")) or None
+    labels = {x.get("name") for x in issue.get("labels") or []}
+    files = files_at(root, merge)
+    try:
+        before: Files | None = files_at(root, f"{merge}^1")
+    except subprocess.CalledProcessError:
+        before = None
+    old = before or {}
+    changed = {str(d.get("product")) for p, d in {**old, **files}.items() if old.get(p) != files.get(p)}
+    if changed & held_products:
+        if "apply-failed" not in labels:
+            text = f"Approved in {pr['html_url']}, but applying it failed. DevSecOps has been told."
+            tell(gh, cfg, number, mark(pr, "failed", text), label="apply-failed")
         return
-    recent = gh.get(path("repos", org, repo, "pulls") + "?state=closed&sort=updated&direction=desc&per_page=100")
-    for pr in recent or []:
-        number = request_number(cfg, pr)
-        merge = str(pr.get("merge_commit_sha") or "")
-        if number not in waiting or not pr.get("merged_at") or not SHA.match(merge) or not _applied(root, merge):
-            continue
-        issue = waiting.pop(number)
-        login = login_of(issue.get("user")) or None
-        files = files_at(root, merge)
-        try:
-            before: Files | None = files_at(root, f"{merge}^1")
-        except subprocess.CalledProcessError:
-            before = None
-        changed = {
-            str(d.get("product"))
-            for p, d in {**(before or {}), **files}.items()
-            if (before or {}).get(p) != files.get(p)
-        }
-        if changed & failed_products:
-            if "apply-failed" not in {x.get("name") for x in issue.get("labels") or []}:
-                tell(
-                    gh,
-                    cfg,
-                    number,
-                    f"Approved in {pr['html_url']}, but applying it failed. DevSecOps has been told.",
-                    label="apply-failed",
-                )
-            continue
-        tell(gh, cfg, number, applied_message(files, before, login, pr["html_url"]), close_as="completed", label="done")
+    people = (raised(old, files) | lowered(old, files)) if before is not None else {login or ""}
+    reached = {r for p in people for r in access_of(files, p)}
+    for p, d in files.items():
+        if old.get(p) != d:
+            reached |= repos_of(d) - (repos_of(old[p]) if p in old else set())
+    missing = [b.note for b in blockers if (b.login and b.login in people) or (b.repo and b.repo in reached)]
+    if missing:
+        if "apply-incomplete" not in labels:
+            text = (
+                f"Approved in {pr['html_url']}, but not all of it could be applied yet:\n\n"
+                + "\n".join(f"- {m}" for m in missing)
+                + "\n\nThis request stays open: I'll comment here when it is done."
+            )
+            tell(gh, cfg, number, mark(pr, "incomplete", text), label="apply-incomplete")
+        return
+    text = mark(pr, "done", applied_message(files, before, login, pr["html_url"]))
+    tell(gh, cfg, number, text, close_as="completed", label="done")
+
+
+def mark(pr: dict[str, Any], kind: str, text: str) -> str:
+    """`text` with a hidden marker naming the pull request and the outcome, so it is never posted twice."""
+    return f"<!-- access-notify {pr.get('number')} {kind} -->\n{text}"
 
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -146,6 +210,21 @@ def _applied(root: str, sha: str) -> bool:
     """True when commit `sha` is part of HEAD, the commit just applied."""
     r = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True)
     return r.returncode == 0
+
+
+def _when(stamp: str) -> datetime:
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.max.replace(tzinfo=timezone.utc)  # unknown: not older
+
+
+def _committed(root: str, sha: str | None) -> datetime | None:
+    """When commit `sha` was made (merged, for a merge commit); None when there is no such commit."""
+    if not sha or not SHA.match(sha):
+        return None
+    r = subprocess.run(["git", "-C", root, "log", "-1", "--format=%cI", sha], capture_output=True, text=True)
+    return _when(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
 
 
 def declined(gh: GitHubClient, cfg: Config, files: Files, n: int) -> None:

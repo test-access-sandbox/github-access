@@ -242,6 +242,11 @@ def make_repo(root: Path, base: dict[str, str], head: dict[str, str] | None = No
     return root
 
 
+def _is_commit(root: Path, sha: str) -> bool:
+    r = subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True)
+    return bool(sha) and r.returncode == 0
+
+
 @dataclass
 class Result:
     code: int | str
@@ -276,6 +281,8 @@ def run(
         **(env or {}),
     }.items():
         monkeypatch.setenv(k, v)
+    if argv[:1] == ["apply"] and gh.bootstrapped and not _is_commit(root, gh.tags.get("access-applied", "")):
+        gh.tags["access-applied"] = git(root, "rev-list", "--max-parents=0", "HEAD")  # set up from the first commit
     mod = importlib.import_module(f"ghaccess.{module}")
     start = len(gh.calls)
     out, err = io.StringIO(), io.StringIO()

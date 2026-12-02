@@ -15,6 +15,23 @@ KOFI = join(DEMO, "    members: [cat, ghost]", "kofi")
 URL = "https://github.com/test-org/github-access/pull/21"
 
 
+def said(g: FakeGitHub, n: int | None = None) -> list[str]:
+    """What the scripts said on request issues (on issue `n` only, if given): not the App's comment that links a
+    request to its pull request, and without the hidden marker on each notice."""
+    return [
+        re.sub(r"^<!-- access-notify \d+ \w+ -->\n", "", c["body"])
+        for (repo, k), cs in sorted(g.comments.items())
+        if repo == "access-requests" and n in (None, k)
+        for c in cs
+        if not c["body"].startswith("Pull request opened: ")
+    ]
+
+
+def told(g: FakeGitHub) -> list[int]:
+    """The request issues the scripts said something on."""
+    return sorted({k for (repo, k) in g.comments if repo == "access-requests" and said(g, k)})
+
+
 def changed(issues: dict[Any, Any]) -> dict[Any, Any]:
     """What the scripts changed on request issues: labels beyond `access-request`, state, state_reason."""
     out = {}
@@ -53,8 +70,7 @@ def notify(
     pull = app_pull(21, m.group(1), int(m.group(2)), **merged) if m else Pull(21, APP, "Bot", body, **merged)
     g.add_pull("github-access", pull)
     r = run("cli", ["apply", "--notify"], root, g, monkeypatch)
-    comments = [c["body"] for (repo, _), cs in g.comments.items() if repo == "access-requests" for c in cs]
-    return r.code, comments, changed(g.issues)
+    return r.code, said(g), changed(g.issues)
 
 
 def test_one_person_joins(tmp_path: Path, monkeypatch: Any) -> None:
@@ -79,17 +95,36 @@ def test_leaving_an_additive_product(tmp_path: Path, monkeypatch: Any) -> None:
 
 
 def test_bulk_change(tmp_path: Path, monkeypatch: Any) -> None:
+    """kofi gains Read on `pilot-missing`, which does not exist: not "Done", but what is missing."""
     head = edit(
         edit(PILOT, "    members: [eve]", "    members: [kofi]"),
         "  eve: eve@example.com\n",
         "  kofi: kofi@example.com\n",
     )
-    _, comments, _ = notify(tmp_path, monkeypatch, {**BOTH, "teams/pilot.yaml": head}, bot_body("ann", 33))
+    _, comments, issues = notify(tmp_path, monkeypatch, {**BOTH, "teams/pilot.yaml": head}, bot_body("ann", 33))
     assert comments == [
-        "Done. Access now, through their teams:\n\n"
-        "- @eve: removed from `pilot` in the file; keeps their current GitHub access until it moves to enforce (additive mode)\n"
-        f"- @kofi: Read on `pilot-api`, `pilot-missing`\n\nApproved in {URL}."
+        f"Approved in {URL}, but not all of it could be applied yet:\n\n"
+        "- Repository `pilot-missing` does not exist in test-org.\n\n"
+        "This request stays open: I'll comment here when it is done."
     ]
+    assert issues == {("access-requests", 33): {"labels": ["access-request", "apply-incomplete"]}}
+
+
+def test_someone_not_in_the_org_is_not_done(tmp_path: Path, monkeypatch: Any) -> None:
+    head = join(DEMO, "    members: [cat, ghost]", "newbie")
+    _, comments, issues = notify(tmp_path, monkeypatch, {**BOTH, "teams/demo.yaml": head}, bot_body("newbie", 37))
+    assert comments == [
+        f"Approved in {URL}, but not all of it could be applied yet:\n\n"
+        "- @newbie is not a member of test-org, so is not added to `demo-developers`. Invite them to the org first."
+        "\n\nThis request stays open: I'll comment here when it is done."
+    ]
+    assert issues == {("access-requests", 37): {"labels": ["access-request", "apply-incomplete"]}}
+
+
+def test_a_note_about_someone_else_does_not_hold_a_request(tmp_path: Path, monkeypatch: Any) -> None:
+    """ghost, already in demo's file, is not in the org: kofi's request is still done."""
+    _, comments, _ = notify(tmp_path, monkeypatch, {**BOTH, "teams/demo.yaml": KOFI}, bot_body("kofi", 31))
+    assert comments[0].startswith("Done. @kofi's access now")
 
 
 def test_bulk_change_enforce(tmp_path: Path, monkeypatch: Any) -> None:
@@ -122,9 +157,15 @@ def test_not_a_request(tmp_path: Path, monkeypatch: Any) -> None:
 def test_no_parent_commit(tmp_path: Path, monkeypatch: Any) -> None:
     _, comments, _ = notify(tmp_path, monkeypatch, BOTH, bot_body("eve", 35), single=True)
     assert comments == [
-        "Done. @eve's access now, through their teams:\n\n| Repository | Access |\n| --- | --- |\n"
-        f"| `pilot-api` | Read |\n| `pilot-missing` | Read |\n\nApproved in {URL}."
+        f"Approved in {URL}, but not all of it could be applied yet:\n\n"
+        "- Repository `pilot-missing` does not exist in test-org.\n\n"
+        "This request stays open: I'll comment here when it is done."
     ]
+
+
+def test_no_parent_commit_done(tmp_path: Path, monkeypatch: Any) -> None:
+    _, comments, _ = notify(tmp_path, monkeypatch, {"teams/demo.yaml": KOFI}, bot_body("kofi", 35), single=True)
+    assert comments[0].startswith("Done. @kofi's access now, through their teams:")
 
 
 def test_notify_takes_no_value(tmp_path: Path, monkeypatch: Any) -> None:
@@ -165,8 +206,7 @@ def declined(
     g.add_pull("github-access", pull)
     g.comments[("github-access", pull.number)] = list(comments)
     run("cli", ["declined", str(pull.number)], make_repo(tmp_path, BOTH), g, monkeypatch)
-    said = [c["body"] for (repo, _), cs in g.comments.items() if repo == "access-requests" for c in cs]
-    return said, changed(g.issues)
+    return said(g), changed(g.issues)
 
 
 def test_declined_quotes_the_latest_human_comment(tmp_path: Path, monkeypatch: Any) -> None:
@@ -251,8 +291,7 @@ def test_every_merge_since_the_last_run_is_told(tmp_path: Path, monkeypatch: Any
     g, root, _, _ = two_merges(tmp_path, monkeypatch)
     r = run("cli", ["apply", "--notify"], root, g, monkeypatch)
     assert r.code == 0
-    told = sorted(n for (repo, n) in g.comments if repo == "access-requests")
-    assert told == [31, 32]
+    assert told(g) == [31, 32]
     assert changed(g.issues)[("access-requests", 31)]["state"] == "closed"
     again = run("cli", ["apply", "--notify"], root, g, monkeypatch)  # the schedule: nothing twice
     assert [w for w in again.writes if "access-requests" in w] == []
@@ -262,7 +301,7 @@ def test_a_merge_not_yet_applied_is_not_told(tmp_path: Path, monkeypatch: Any) -
     g, root, first, _ = two_merges(tmp_path, monkeypatch)
     git(root, "checkout", "-q", first)  # this run applies the first merge only
     run("cli", ["apply", "--notify"], root, g, monkeypatch)
-    assert sorted(n for (repo, n) in g.comments if repo == "access-requests") == [31]
+    assert told(g) == [31]
 
 
 def test_a_failure_is_told_only_to_requests_it_concerns(tmp_path: Path, monkeypatch: Any) -> None:
@@ -271,14 +310,12 @@ def test_a_failure_is_told_only_to_requests_it_concerns(tmp_path: Path, monkeypa
     g.fail[("PUT", "/orgs/test-org/teams/demo-developers/memberships/kofi")] = [422, 422]
     r = run("cli", ["apply", "--notify"], root, g, monkeypatch)
     assert r.code == 1
-    assert [c["body"] for c in g.comments[("access-requests", 31)]] == [
-        f"Approved in {URL}, but applying it failed. DevSecOps has been told."
-    ]
-    assert g.comments[("access-requests", 32)][0]["body"].startswith("Done. @eve")
+    assert said(g, 31) == [f"Approved in {URL}, but applying it failed. DevSecOps has been told."]
+    assert said(g, 32)[0].startswith("Done. @eve")
     run("cli", ["apply", "--notify"], root, g, monkeypatch)  # fails again: not told twice
-    assert len(g.comments[("access-requests", 31)]) == 1
+    assert len(said(g, 31)) == 1
     run("cli", ["apply", "--notify"], root, g, monkeypatch)  # works now: told it is done
-    assert g.comments[("access-requests", 31)][-1]["body"].startswith("Done. @kofi's access now")
+    assert said(g, 31)[-1].startswith("Done. @kofi's access now")
     assert changed(g.issues)[("access-requests", 31)] == {
         "labels": ["access-request", "done"],
         "state": "closed",
@@ -312,3 +349,39 @@ def test_a_quoted_comment_notifies_nobody(tmp_path: Path, monkeypatch: Any) -> N
     words = [{"id": 9, "user": {"login": "ann", "type": "User"}, "body": "No, ask @org/iam", "created_at": "2026-02"}]
     said, _ = declined(tmp_path, monkeypatch, app_pull(52, "kofi", 62), words)
     assert said == ["Declined by @ann in https://github.com/test-org/github-access/pull/52:\n\n> No, ask @​org/iam"]
+
+
+def test_a_merge_more_than_a_hundred_pull_requests_back_is_told(tmp_path: Path, monkeypatch: Any) -> None:
+    """150 pull requests were closed since kofi's was merged: the catch-up reads back far enough."""
+    g, root, _, _ = two_merges(tmp_path, monkeypatch)
+    for n in range(100, 250):
+        g.add_pull("github-access", Pull(n, "cat", "User", "Reason: x", state="closed"))
+    run("cli", ["apply", "--notify"], root, g, monkeypatch)
+    assert told(g) == [31, 32]
+
+
+def test_the_catch_up_stops_at_the_last_applied_commit(tmp_path: Path, monkeypatch: Any) -> None:
+    """Pull requests last updated before the commit applied before were merged before it: not read further."""
+    g, root, _, _ = two_merges(tmp_path, monkeypatch)
+    for n in range(100, 250):
+        g.add_pull("github-access", Pull(n, "cat", "User", "x", state="closed", updated_at="2025-01-01T00:00:00Z"))
+    g.tags["access-applied"] = git(root, "rev-parse", "HEAD~1")
+    r = run("cli", ["apply", "--notify"], root, g, monkeypatch)
+    assert r.code == 0
+    assert told(g) == []  # 21 and 22 sort after the 150 older ones here: proof that page 2 was not read
+    assert not [c for c in g.calls if "page=2" in c.path and "/pulls" in c.path]
+
+
+def test_a_notice_is_never_posted_twice(tmp_path: Path, monkeypatch: Any) -> None:
+    """Closing the request failed after the comment was posted: the next run closes it without a second one."""
+    g, root, _, _ = two_merges(tmp_path, monkeypatch)
+    g.fail[("PATCH", "/repos/test-org/access-requests/issues/31")] = [422]
+    from ghaccess.github import GitHubError
+
+    with pytest.raises(GitHubError, match="issues/31: HTTP 422"):
+        run("cli", ["apply", "--notify"], root, g, monkeypatch)
+    assert len(said(g, 31)) == 1
+    run("cli", ["apply", "--notify"], root, g, monkeypatch)
+    assert len(said(g, 31)) == 1
+    assert changed(g.issues)[("access-requests", 31)]["state"] == "closed"
+    assert g.comments[("access-requests", 31)][-1]["body"].startswith("<!-- access-notify 21 done -->\n")

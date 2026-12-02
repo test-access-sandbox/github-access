@@ -2,7 +2,9 @@
 
 Never from the pull request's description or a commit's author line: both are free text. Instead:
 - the bot's pull requests are the ones the access App opened (`<app slug>[bot]`, the App's own account);
-- the request it came from is its branch, `request-<N>`, in this repository (not a fork);
+- the request it came from is its branch, `request-<N>`, in this repository (not a fork), confirmed by the
+  App's own comment on request issue N naming the pull request: a branch renamed to another number has no such
+  comment;
 - who asked is the author of request issue N, read through the API;
 - a pull request only the App wrote has only commits the App made through the API: authored by the App and
   verified (signed by GitHub). Any other commit means a person pushed, and the pull request is judged as theirs.
@@ -56,10 +58,24 @@ def requester(gh: GitHubClient, cfg: Config, number: int) -> str | None:
     return login_of(issue.get("user")) or None
 
 
+def confirmed(gh: GitHubClient, cfg: Config, number: int, pr: dict[str, Any]) -> bool:
+    """True when the App opened pull request `pr` and its own comment on request issue `number` links to it.
+
+    The branch name alone is not proof: anyone who may push can rename a branch to `request-<another N>`. Only
+    the App comments as the App, and it names the pull request it opened for each request.
+    """
+    app, url = app_login(cfg), str(pr.get("html_url") or "")
+    if not app or not url or not by_app(cfg, pr):
+        return False
+    link = re.compile(re.escape(url) + r"(?![0-9A-Za-z/])")  # .../pull/1 is not .../pull/12
+    comments = gh.paginate(path("repos", cfg["org"], cfg["request_repo"], "issues", number, "comments"))
+    return any(login_of(c.get("user")) == app and link.search(c.get("body") or "") for c in comments)
+
+
 def request_of(gh: GitHubClient, cfg: Config, pr: dict[str, Any]) -> tuple[int | None, str | None]:
-    """(request issue number, who asked) for a pull request the App opened, else (None, None)."""
+    """(request issue number, who asked) for a pull request the App opened for that request, else (None, None)."""
     number = request_number(cfg, pr)
-    if number is None:
+    if number is None or not confirmed(gh, cfg, number, pr):
         return None, None
     return number, requester(gh, cfg, number)
 

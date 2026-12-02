@@ -7,3 +7,4 @@ backup_team: iam                   # approves when no product admin can, and eve
 keep_teams: []                     # teams apply never removes from product repositories, e.g. [iam]
 admins_on_access_repo: triage      # product admins' level on access_repo: triage (default: review and close), read or write
 adopt_teams: []                    # existing GitHub teams a new product file may take over; set by the backup team
+applied_tag: access-applied         # the tag apply moves to the commit it last applied in full

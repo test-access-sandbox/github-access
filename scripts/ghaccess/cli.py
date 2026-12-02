@@ -25,11 +25,12 @@ import re
 import subprocess
 import sys
 
+from . import marker
 from .approval import approval
 from .github import GitHubClient, Transport, path
 from .model import APPROVAL_MARK, GIT_REF, PLAN_MARK, Config, files_at, load, normalize
 from .notify import declined, notify_applied
-from .plan import apply, markdown, plan, products_of
+from .plan import apply, markdown, plan, products_of, without
 from .rules import check
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -59,7 +60,6 @@ def parser() -> argparse.ArgumentParser:
     pl.add_argument("--base", type=git_ref, metavar="REF", help="main's commit: refuse to take over existing teams")
     ap = sub.add_parser("apply", help="make GitHub match the files")
     ap.add_argument("--notify", action="store_true", help="tell the requests merged into HEAD that are still open")
-    ap.add_argument("--base", type=git_ref, metavar="REF", help="the commit before: refuse to take over teams")
     de = sub.add_parser("declined", help="PR N was closed unmerged: tell the requester why")
     de.add_argument("pr", type=int, metavar="N")
     av = sub.add_parser("approval", help="PR N, at commit HEAD, has an approval from someone allowed to give it")
@@ -68,6 +68,12 @@ def parser() -> argparse.ArgumentParser:
     av.add_argument("head", type=sha, metavar="HEAD_SHA", help="the commit judged: the event's head SHA")
     av.add_argument("--status", action="store_true", help="post the independent-approval commit status on HEAD_SHA")
     return p
+
+
+def git_head(root: str) -> str:
+    return subprocess.run(
+        ["git", "-C", root, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def summary(text: str) -> None:
@@ -179,20 +185,25 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
             return 1
 
     elif args.command == "apply":
-        the_plan = plan(cfg, files, gh, files_at(root, args.base) if args.base else None)
-        if the_plan.refused:
-            text = "### Not applied\n\n" + "\n".join(f"- {r}" for r in the_plan.refused)
-            print(text)
-            summary(text)
-            return 1
-        applied = apply(gh, the_plan)
+        # Compared with the commit last applied in full (a tag apply moves), whatever started this run: a team
+        # someone made by hand after the pull request's checks is still not taken over. No tag yet: nothing was
+        # applied, so every existing team is new unless adopt_teams names it.
+        last = marker.read(gh, cfg)
+        before = files_at(root, last) if last else {}
+        the_plan = plan(cfg, files, gh, before, where="applied before")
+        for r in the_plan.refused:
+            print(f"REFUSED: {r}")
+        applied = apply(gh, without(the_plan, the_plan.refused_products, files))
         notes = the_plan.notes + [f"Failed: {f}" for f in applied.failed]
+        notes += [f"Not applied: {r}" for r in the_plan.refused]
         summary(markdown(applied.done, notes, "### Applied", the_plan.held))
+        failed_products = {p for step in applied.failed_steps for p in products_of(step, files)}
         if args.notify:
-            failed_products = {p for step in applied.failed_steps for p in products_of(step, files)}
-            notify_applied(gh, cfg, root, failed_products)
-        if applied.failed:
-            return 1
+            notify_applied(gh, cfg, root, failed_products | the_plan.refused_products, last, the_plan.blockers)
+        if applied.failed or the_plan.refused:
+            return 1  # the tag stays: the next run compares with the last commit applied in full
+        if git_head(root) != last:
+            marker.move(gh, cfg, git_head(root))
 
     elif args.command == "declined":
         declined(gh, cfg, files, args.pr)

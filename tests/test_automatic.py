@@ -73,7 +73,7 @@ def auto(
     from ghaccess.approval import automatic, trusted_asker
 
     by_app = pr["user"].get("type") == "Bot"
-    trusted = trusted_asker(by_app, not pushers, pr["user"]["login"], asked_by, set(pushers))
+    trusted = trusted_asker(by_app, not pushers, asked_by)
     return automatic([P], list(other), before, files, has_reason, raised(before, files), trusted)
 
 
@@ -141,10 +141,11 @@ def test_no_change_at_all() -> None:
     assert auto(copy.deepcopy(BASE), "dan") == "nobody's access changes"
 
 
-def test_human_author_is_trusted_only_alone() -> None:
+def test_a_person_s_pull_request_is_never_approved_automatically() -> None:
+    """Their commits can name any author, so who pushed is unknown: even an admin's own pull request waits."""
     human = {"user": {"login": "ann", "type": "User"}}
     files = after(eve=(None, "demo-developers"))
-    assert auto(files, None, frozenset({"ann"}), human) == "admin @ann adds @eve at developer level or lower"
+    assert auto(files, None, frozenset({"ann"}), human) == ""
     assert auto(files, None, frozenset({"ann", "bob"}), human) == ""
 
 

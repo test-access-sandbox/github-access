@@ -57,6 +57,8 @@ class Pull:
     merge_sha: str | None = None
     head_repo: str | None = None  # owner/name of the head branch's repository; None: the same repository
     request_author: str | None = None  # opens issue N of access-requests for a `request-N` branch
+    updated_at: str = "2026-01-01T00:00:00Z"
+    linked: bool = True  # the App's comment on that issue names this pull request, as the bot leaves it
 
     def json(self, repo: str, org: str) -> dict[str, Any]:
         return {
@@ -73,6 +75,7 @@ class Pull:
             "html_url": f"https://github.com/{org}/{repo}/pull/{self.number}",
             "title": self.title,
             "state": self.state,
+            "updated_at": self.updated_at,
         }
 
 
@@ -95,6 +98,8 @@ class FakeGitHub:
         self.fail: dict[tuple[str, str], list[int]] = {}  # (method, path) -> statuses to answer first
         self.rate_limit_headers: dict[str, str] = {}
         self.base_permission = "read"
+        self.tags: dict[str, str] = {}  # tag name -> commit SHA, in the access repository
+        self.bootstrapped = True  # helpers.run: the org was set up by applying the repository's first commit
         self._next_id = 1000
 
     # ------------------------------------------------------------ helpers for building a state
@@ -117,6 +122,11 @@ class FakeGitHub:
         m = re.fullmatch(r"request-(\d+)", pull.head_ref)
         if pull.request_author and m:
             self.add_issue("access-requests", int(m.group(1)), pull.request_author)
+            if pull.linked and pull.user_type == "Bot":
+                url = pull.json(repo, self.org)["html_url"]
+                self.comments.setdefault(("access-requests", int(m.group(1))), []).append(
+                    {"id": self.new_id(), "body": f"Pull request opened: {url}\n", "user": {"login": pull.user}}
+                )
         return pull
 
     def add_issue(self, repo: str, n: int, author: str, labels: tuple[str, ...] = ("access-request",)) -> None:
@@ -364,7 +374,8 @@ class FakeGitHub:
             for (r, _), p in sorted(self.pulls.items(), reverse=query.get("direction") == "desc")
             if r == repo and (p.head_ref == head or "head" not in query) and p.state == query.get("state", "open")
         ]
-        return 200, found[: int(query.get("per_page", "30"))]
+        per, page = int(query.get("per_page", "30")), int(query.get("page", "1"))
+        return 200, found[(page - 1) * per : page * per]
 
     def get_issues(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         want = set(filter(None, query.get("labels", "").split(",")))
@@ -457,6 +468,24 @@ class FakeGitHub:
         self.statuses.append(dict(body, sha=sha))
         return 201, body
 
+    def get_tag(self, owner: str, repo: str, name: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        if name not in self.tags:
+            return 404, {"message": "Not Found"}
+        return 200, {"ref": f"refs/tags/{name}", "object": {"sha": self.tags[name], "type": "commit"}}
+
+    def patch_tag(self, owner: str, repo: str, name: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        if name not in self.tags:
+            return 422, {"message": "Reference does not exist"}
+        self.tags[name] = body["sha"]
+        return 200, {"ref": f"refs/tags/{name}"}
+
+    def post_ref(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        name = body["ref"].removeprefix("refs/tags/")
+        if name in self.tags or not body["ref"].startswith("refs/tags/"):
+            return 422, {"message": "Reference already exists"}
+        self.tags[name] = body["sha"]
+        return 201, {"ref": body["ref"]}
+
     def get_commit_pulls(self, owner: str, repo: str, sha: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         return 200, [self.pulls[(repo, n)].json(repo, self.org) for n in self.commit_pulls.get((repo, sha), [])]
 
@@ -508,4 +537,7 @@ ROUTES: list[tuple[str, str]] = [
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)", "patch_issue"),
     (rf"/repos/{SEG}/{SEG}/statuses/{SEG}", "post_status"),
     (rf"/repos/{SEG}/{SEG}/commits/{SEG}/pulls", "get_commit_pulls"),
+    (rf"/repos/{SEG}/{SEG}/git/ref/tags/{SEG}", "get_tag"),
+    (rf"/repos/{SEG}/{SEG}/git/refs/tags/{SEG}", "patch_tag"),
+    (rf"/repos/{SEG}/{SEG}/git/refs", "post_ref"),
 ]
