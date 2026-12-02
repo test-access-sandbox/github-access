@@ -2,6 +2,7 @@
  "teams": [
   "e2e",
   "e2e-admins",
+  "e2e-developers",
   "pilot",
   "pilot-admins",
   "pilot-developers",
