@@ -196,16 +196,6 @@ def test_with_token_uses_the_other_token() -> None:
     assert [r.headers["Authorization"] for r in t.seen] == ["Bearer status-token", "Bearer secret-token"]
 
 
-def test_cache_until_a_write() -> None:
-    t = Scripted(ok({"n": 1}), ok({}), ok({"n": 2}))
-    gh, _ = client(t)
-    assert gh.get_cached("/a") == {"n": 1}
-    assert gh.get_cached("/a") == {"n": 1}
-    gh.request("PATCH", "/a", {})
-    assert gh.get_cached("/a") == {"n": 2}
-    assert len(t.seen) == 3
-
-
 @pytest.mark.parametrize(
     ("segments", "expected"),
     [

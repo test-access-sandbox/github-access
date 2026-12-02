@@ -142,7 +142,6 @@ class GitHubClient:
         self.max_retries = max_retries
         self._sleep = sleep
         self._clock = clock
-        self._cache: dict[str, Any] = {}
         self.requests = 0  # how many HTTP requests this client has sent, retries included
 
     def __repr__(self) -> str:
@@ -174,8 +173,6 @@ class GitHubClient:
     ) -> Response:
         """Send one request. A status in `ok` is not an error: it returns a Response with data None."""
         full = self._url(url)
-        if method != "GET":
-            self._cache.clear()  # a write may change what a cached read would return
         data = json.dumps(body).encode() if body is not None else None
         headers = {
             "Authorization": f"Bearer {self._token}",
@@ -238,12 +235,6 @@ class GitHubClient:
 
     def get(self, url: str, *, ok: tuple[int, ...] = ()) -> Any:
         return self.request("GET", url, ok=ok).data
-
-    def get_cached(self, url: str) -> Any:
-        """GET once per run (until the next write): for answers several steps need."""
-        if url not in self._cache:
-            self._cache[url] = self.get(url)
-        return self._cache[url]
 
     def paginate(self, url: str) -> list[Any]:
         """Every item of a list endpoint, 100 per page, following GitHub's `Link: rel="next"`."""
