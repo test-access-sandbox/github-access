@@ -18,7 +18,9 @@
 - Give `demo-admins` Admin on `demo-web`
 - Give `demo-developers` Write on `demo-web`
 - Give `demo-maintainers` Maintain on `demo-web`
-- Give `pilot-admins` Write on `github-access`
+- Give `demo-admins` Read on `github-access` (now Write)
+- Give `iam` Write on `github-access`
+- Give `pilot-admins` Read on `github-access`
 - Give `pilot-admins` Admin on `pilot-api`
 - Remove the direct grant of @alice on `demo-api` (write)
 - Set @bob-ext to Write on `demo-api`

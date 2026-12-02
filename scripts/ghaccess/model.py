@@ -92,6 +92,14 @@ def files_at(root: str, ref: str) -> Files:
     return normalize(out)
 
 
+ADMINS_LEVELS = ("read", "triage", "write")  # what product admins may get on the access repository
+
+
+def admins_level(cfg: Config) -> str:
+    """config.yaml `admins_on_access_repo`: the product admins' level on the access repository (default read)."""
+    return str(cfg.get("admins_on_access_repo") or "read")
+
+
 def mode_of(d: ProductFile) -> str:
     return str(d.get("mode") or "additive")
 

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .github import GitHubClient, GitHubError, path
-from .model import LEVEL, MAX_DEPTH, WORD, Config, Files, mode_of
+from .model import LEVEL, MAX_DEPTH, RANK, WORD, Config, Files, admins_level, mode_of
 from .state import OrgState, current
 
 
@@ -63,12 +63,14 @@ def desired(
             managed.add(oc["repository"])
             modes[oc["repository"]] = mode
     teams[cfg["everyone_team"]] = DesiredTeam(None, set(org_members), {cfg["request_repo"]: "pull"}, "enforce")
-    # Admins approve their product's pull requests, and GitHub only counts approvals from people with
-    # write access to the access repository. Main stays protected, so this lets them review, not merge alone.
+    # Admins review their product's pull requests on the access repository. independent-approval reads the
+    # reviews through the API, so Read is enough. Write would let them push branches, and a branch's workflow
+    # could use the App's key or post a status: never more than the config says (default read).
     if cfg.get("access_repo"):
+        level = LEVEL[admins_level(cfg)]
         for name, dt in teams.items():
             if name.endswith("-admins"):
-                dt.repos[cfg["access_repo"]] = "push"
+                dt.repos[cfg["access_repo"]] = level
     return teams, managed, outside, modes
 
 
@@ -175,6 +177,9 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
             continue
         want_teams = {s: t.repos[r] for s, t in teams_d.items() if r in t.repos}
         have_teams = now.repos.get(r, {})
+        backup = cfg.get("backup_team")
+        if r == cfg.get("access_repo") and backup and RANK.get(have_teams.get(backup, ""), -1) < RANK["push"]:
+            want_teams[backup] = "push"  # the backup team merges and changes the machinery: at least Write
         for slug, lvl in sorted(want_teams.items()):
             if have_teams.get(slug) != lvl:
                 was = f" (now {WORD.get(have_teams[slug], have_teams[slug])})" if slug in have_teams else ""

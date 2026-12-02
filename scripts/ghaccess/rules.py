@@ -6,6 +6,7 @@ import datetime
 import os
 
 from .model import (
+    ADMINS_LEVELS,
     EMAIL,
     LEVEL,
     LOGIN,
@@ -17,6 +18,7 @@ from .model import (
     TEAM,
     Config,
     Files,
+    admins_level,
     admins_of,
     chain_of,
     mode_of,
@@ -29,6 +31,8 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
     repo_files: dict[str, set[str]] = {}
     team_files: dict[str, str] = {}
     today = today or datetime.date.today()
+    if admins_level(cfg) not in ADMINS_LEVELS:
+        errs.append(f"config.yaml: `admins_on_access_repo` must be one of {', '.join(ADMINS_LEVELS)}")
     # Names the machinery uses: no product file may claim them.
     reserved_repos = {str(cfg.get(k) or "").lower() for k in ("access_repo", "request_repo")} | {".github"}
     reserved_repos.discard("")
