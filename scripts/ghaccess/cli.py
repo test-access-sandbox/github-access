@@ -55,6 +55,8 @@ def parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     sub.add_parser("check", help="the rules every file must follow (no GitHub calls)")
+    pf = sub.add_parser("pr-files", help="replace teams/ with the product files of commit SHA (no GitHub calls)")
+    pf.add_argument("head", type=sha, metavar="SHA", help="the pull request's head commit, fetched")
     pl = sub.add_parser("plan", help="what apply would change")
     pl.add_argument("--comment-pr", type=int, metavar="N", help="post the plan on pull request N")
     pl.add_argument("--base", type=git_ref, metavar="REF", help="main's commit: refuse to take over existing teams")
@@ -94,6 +96,38 @@ def upsert_comment(gh: GitHubClient, cfg: Config, n: int, mark: str, body: str) 
         gh.request("POST", path("repos", org, repo, "issues", n, "comments"), {"body": body})
 
 
+def pr_files(root: str, head: str) -> int:
+    """Replace teams/ with the product files of commit `head`, read as blobs: never `git checkout`, so nothing in
+    the commit (a .gitattributes, a filter, a symbolic link) has any effect. Only `teams/<name>.yaml` regular
+    files are taken; anything else under teams/ stops it."""
+    teams = os.path.join(root, "teams")
+    listed = subprocess.run(
+        ["git", "-C", root, "ls-tree", "-z", head, "teams/"], check=True, capture_output=True, text=True
+    ).stdout
+    blobs: dict[str, str] = {}
+    for entry in filter(None, listed.split("\0")):
+        meta, _, name = entry.partition("\t")
+        mode, kind, obj = meta.split()
+        base = name.removeprefix("teams/")
+        if kind != "blob" or mode not in ("100644", "100755") or not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.yaml", base):
+            print(f"{name} ({mode} {kind}): only product files, teams/<product>.yaml, may be under teams/.")
+            return 1
+        blobs[base] = obj
+    if os.path.isdir(teams) and not os.path.islink(teams):
+        for old in os.listdir(teams):
+            os.unlink(os.path.join(teams, old))
+    else:
+        if os.path.lexists(teams):
+            os.unlink(teams)
+        os.mkdir(teams)
+    for base, obj in sorted(blobs.items()):
+        data = subprocess.run(["git", "-C", root, "cat-file", "blob", obj], check=True, capture_output=True).stdout
+        with open(os.path.join(teams, base), "xb") as fh:
+            fh.write(data)
+    print(f"teams/: {len(blobs)} product files from {head}.")
+    return 0
+
+
 def client(transport: Transport | None) -> GitHubClient:
     token = os.environ.get("GH_TOKEN")
     if not token:
@@ -104,6 +138,11 @@ def client(transport: Transport | None) -> GitHubClient:
 def main(argv: list[str] | None = None, *, root: str | None = None, transport: Transport | None = None) -> int:
     args = parser().parse_args(argv)
     root = root or ROOT
+    if args.command == "pr-files":
+        try:
+            return pr_files(root, args.head)
+        except subprocess.CalledProcessError:
+            sys.exit(f"git can't read commit {args.head}: fetch it first.")
     try:
         cfg, files = load(root)
         if args.command == "approval":  # the files of the commit judged, whatever is in the working tree

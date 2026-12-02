@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fake_github import FakeGitHub
-from helpers import BAD, BOTH, drift_org, make_repo, run
+from helpers import BAD, BOTH, PILOT, drift_org, git, make_repo, run
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -148,3 +148,38 @@ def test_old_python_is_refused_at_startup(tmp_path: Path) -> None:
     r = subprocess.run([sys.executable, str(shim), "check"], capture_output=True, text=True)
     assert r.returncode == 1
     assert r.stderr.strip() == "Python 3.10 or later is needed; this is 3.9."
+
+
+def test_pr_files_reads_blobs_so_no_attribute_or_filter_applies(tmp_path: Path, monkeypatch: Any) -> None:
+    """A .gitattributes naming a filter whose command is configured on the machine never runs: the files are
+    read as blobs. Anything that is not teams/<product>.yaml stops it."""
+    root = make_repo(tmp_path, BOTH, {**BOTH, "teams/pilot.yaml": PILOT + "# from the pull request\n"}, True)
+    head = git(root, "rev-parse", "HEAD")
+    (root / "teams" / ".gitattributes").write_text("*.yaml filter=evil\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "a pull request adds attributes")
+    bad = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "HEAD~2")
+    (root / "teams" / ".gitattributes").write_text("*.yaml filter=evil\n")  # in the worktree too
+    marker = tmp_path / "ran"
+    git(root, "config", "filter.evil.smudge", f"touch {marker}; cat")
+    git(root, "config", "filter.evil.clean", f"touch {marker}; cat")
+
+    r = run("cli", ["pr-files", head], root, FakeGitHub(), monkeypatch)
+    assert r.code == 0, r.out
+    assert (root / "teams" / "pilot.yaml").read_text().endswith("# from the pull request\n")
+    assert sorted(p.name for p in (root / "teams").iterdir()) == ["demo.yaml", "pilot.yaml"]
+    r = run("cli", ["pr-files", bad], root, FakeGitHub(), monkeypatch)
+    assert r.code == 1
+    assert "teams/.gitattributes (100644 blob): only product files" in r.out
+    assert not marker.exists()
+
+
+def test_pr_files_refuses_a_symbolic_link(tmp_path: Path, monkeypatch: Any) -> None:
+    root = make_repo(tmp_path, BOTH)
+    (root / "teams" / "evil.yaml").symlink_to("/etc/passwd")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "link")
+    r = run("cli", ["pr-files", git(root, "rev-parse", "HEAD")], root, FakeGitHub(), monkeypatch)
+    assert r.code == 1
+    assert "teams/evil.yaml (120000 blob)" in r.out

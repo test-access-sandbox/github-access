@@ -14,7 +14,7 @@ from typing import Any
 
 from .changes import admins, lost_admin, lowered, membership_only, raised, structural
 from .github import GitHubClient, path
-from .model import RANK, Config, Files, access_of, admins_of, files_at
+from .model import GIT_REF, RANK, Config, Files, access_of, admins_of, files_at, git_output
 from .origin import app_made, by_app, login_of, request_of
 
 
@@ -85,11 +85,24 @@ def approval(cfg: Config, files: Files, n: int, base: str, head: str, gh: GitHub
     """Who may approve PR n at commit `head`, and whether one of them has. `files` are the files at `head`."""
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
     pr: dict[str, Any] = gh.get(path("repos", org, repo, "pulls", n))
+    target = pr.get("base") or {}
+    if target.get("ref") != "main" or str((target.get("repo") or {}).get("full_name") or "").lower() != (
+        f"{org}/{repo}".lower()
+    ):
+        # The status goes on a commit, not a pull request: judging a pull request into another branch could pass
+        # the same commit's pull request into main.
+        text = f"Pull request #{n} is not into `main` of {org}/{repo}: nothing to judge."
+        return Approval(False, text, [], pr, moved=True)
     if pr["head"]["sha"] != head:
         text = f"Pull request #{n} has moved on from {head} to {pr['head']['sha']}: the run for that push judges it."
         return Approval(False, text, [], pr, moved=True)
     before = files_at(root, base)
-    paths = [f["filename"] for f in gh.paginate(path("repos", org, repo, "pulls", n, "files"))]
+    # What the commit changes from main, from git (the files API caps its list and is about the pull request,
+    # not the commit): every path, a rename as both of its names.
+    if not GIT_REF.match(base) or not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError(f"not a commit: {base!r}, {head!r}")
+    paths = git_output(root, "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}").split("\0")
+    paths = [p for p in paths if p]
     products = sorted({p for p in paths if re.fullmatch(r"teams/[^/]+\.yaml", p)})
     other = sorted(p for p in paths if p not in products)
 

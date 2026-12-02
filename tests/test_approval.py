@@ -50,6 +50,7 @@ def approve(
 ) -> tuple[Result, FakeGitHub]:
     """Judge `pull` at its head commit (the `head` files, committed on top of `base`), as approval.yml does."""
     g = matched_org(tmp_path, monkeypatch)
+    head = {**head, **{f: "changed\n" for f in pull.files if not f.startswith("teams/")}}
     root = make_repo(tmp_path / "repo", base, head, commit_head=True)
     sha = git(root, "rev-parse", "HEAD")
     pull.head_sha = sha
@@ -421,3 +422,26 @@ def test_changes_to_what_the_product_is_need_the_backup_team(
     r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": edit(DEMO_NO_OUTSIDE, old, new)}, pull)
     assert f"| `teams/demo.yaml` | backup team ({why}): @godc, @owner1 | waiting |" in r.out, r.out
     assert g.statuses[0]["state"] == "failure"  # an admin's approval is not enough
+
+
+def test_a_pull_request_into_another_branch_posts_nothing(tmp_path: Path, monkeypatch: Any) -> None:
+    """X into Y has the same head commit as X into main: a status for it would count for both."""
+    pull = bot_pull(12, "ann", base_ref="side")
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert r.code == 1
+    assert "is not into `main`" in r.out
+    assert g.statuses == []
+
+
+def test_the_changed_paths_come_from_git_not_the_files_api(tmp_path: Path, monkeypatch: Any) -> None:
+    """The pull request's files list says demo only; the commit also changes README.md: the backup team decides."""
+    pull = bot_pull(12, "ann", files=["teams/demo.yaml"])
+    g = matched_org(tmp_path, monkeypatch)
+    root = make_repo(tmp_path / "repo", NOC, {**NOC, "teams/demo.yaml": EVE_DEV, "README.md": "x\n"}, commit_head=True)
+    sha = git(root, "rev-parse", "HEAD")
+    pull.head_sha = sha
+    g.add_pull("github-access", pull)
+    r = run("cli", ["approval", "12", "HEAD~1", sha, "--status"], root, g, monkeypatch)
+    assert "| `README.md` | backup team:" in r.out
+    assert "approved automatically" not in r.out
+    assert g.statuses[0]["state"] == "failure"

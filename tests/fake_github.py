@@ -58,6 +58,7 @@ class Pull:
     head_repo: str | None = None  # owner/name of the head branch's repository; None: the same repository
     request_author: str | None = None  # opens issue N of access-requests for a `request-N` branch
     updated_at: str = "2026-01-01T00:00:00Z"
+    base_ref: str = "main"
     linked: bool = True  # the App's comment on that issue names this pull request, as the bot leaves it
 
     def json(self, repo: str, org: str) -> dict[str, Any]:
@@ -70,6 +71,7 @@ class Pull:
                 "ref": self.head_ref,
                 "repo": {"full_name": self.head_repo or f"{org}/{repo}"},
             },
+            "base": {"ref": self.base_ref, "repo": {"full_name": f"{org}/{repo}"}},
             "merged_at": self.merged_at,
             "merge_commit_sha": self.merge_sha,
             "html_url": f"https://github.com/{org}/{repo}/pull/{self.number}",

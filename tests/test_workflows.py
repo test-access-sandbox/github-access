@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +48,7 @@ def test_a_job_with_the_key_runs_from_main(workflow: str, job_name: str, job: di
             assert ref in ("main", "${{ github.event.pull_request.base.ref }}"), ref
             assert (step.get("with") or {}).get("persist-credentials") is False
         for line in str(step.get("run", "")).splitlines():
-            if "git checkout" in line:
-                assert re.search(r'git checkout "\$HEAD_SHA" -- teams$', line), line  # data only, never code
+            assert "git checkout" not in line, line  # PR files are read as blobs (pr-files), never checked out
 
 
 @pytest.mark.parametrize("workflow", ["checks.yml", "approval.yml", "declined.yml"])
@@ -75,3 +73,17 @@ def test_the_pull_requests_own_code_runs_without_secrets() -> None:
     assert tests["permissions"] == {"contents": "read"}
     assert "secrets." not in (WORKFLOWS / "tests.yml").read_text()
     assert all("environment" not in job for job in tests["jobs"].values())
+
+
+def test_approval_judges_only_pull_requests_into_main() -> None:
+    approval = load("approval.yml")
+    assert approval["on"]["pull_request_target"]["branches"] == ["main"]
+    assert "pull_requests[0].base.ref == 'main'" in approval["jobs"]["approval-runner"]["if"]
+
+
+def test_checks_cancel_an_older_run_of_the_same_pull_request() -> None:
+    checks = load("checks.yml")
+    assert checks["concurrency"] == {
+        "group": "checks-${{ github.event.pull_request.number }}",
+        "cancel-in-progress": True,
+    }

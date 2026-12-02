@@ -60,7 +60,7 @@ def _no_link(root: str, rel: str) -> None:
         raise ValueError(f"{rel} is a symbolic link: product files and config.yaml must be plain files")
 
 
-def _git(root: str, *args: str) -> str:
+def git_output(root: str, *args: str) -> str:
     return subprocess.run(["git", "-C", root, *args], check=True, capture_output=True, text=True).stdout
 
 
@@ -99,14 +99,14 @@ def files_at(root: str, ref: str, *, normalized: bool = True) -> Files:
     if not GIT_REF.match(ref):
         raise ValueError(f"not a git ref: {ref!r}")
     out: Files = {}
-    for line in _git(root, "ls-tree", ref, "teams/").splitlines():
+    for line in git_output(root, "ls-tree", ref, "teams/").splitlines():
         meta, _, name = line.partition("\t")
         if not name.endswith(".yaml"):
             continue
         mode = meta.split()[0]
         if mode not in ("100644", "100755"):  # 120000 is a symbolic link
             raise ValueError(f"{name} at {ref} is not a plain file (git mode {mode})")
-        out[name] = yaml.safe_load(_git(root, "show", f"{ref}:{name}")) or {}
+        out[name] = yaml.safe_load(git_output(root, "show", f"{ref}:{name}")) or {}
     return normalize(out) if normalized else out
 
 

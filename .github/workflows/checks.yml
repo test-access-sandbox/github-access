@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   checks:
     # Pull requests from forks never pass: no secrets for them.
@@ -31,9 +35,9 @@ jobs:
 
       - run: pip install --quiet --require-hashes -r requirements.txt
 
-      # Only the pull request's teams/ (YAML data, read with safe_load; symbolic links refused), on top of main.
-      # Nothing from the pull request runs. The fetch authenticates once, with this run's read-only token, and
-      # keeps nothing on disk.
+      # Only the pull request's teams/ (YAML data, read with safe_load), on top of main. Nothing from the pull
+      # request runs. The fetch authenticates once, with this run's read-only token, and keeps nothing on disk.
+      # pr-files reads the files as blobs, not with git checkout: no .gitattributes, filter or link applies.
       - name: The pull request's team files, with main's scripts
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -42,7 +46,7 @@ jobs:
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $HEAD_SHA"; exit 1; }
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
           git -c http.extraheader="$auth" fetch --quiet origin "$HEAD_SHA"
-          rm -rf teams && git checkout "$HEAD_SHA" -- teams
+          python scripts/access.py pr-files "$HEAD_SHA"
 
       - name: Check the rules
         run: python scripts/access.py check

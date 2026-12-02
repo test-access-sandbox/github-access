@@ -122,7 +122,9 @@ The workflows need:
   Every job that uses the key runs from main: `apply` on push and schedule, and `checks`, `independent-approval`
   and `declined` on `pull_request_target` (and `workflow_run`, after a review). Their workflow and scripts are
   main's, so a pull request or a pushed branch can't change them or reach the key. From the pull request they
-  take only `teams/`, which is YAML data, read with `safe_load`, symbolic links refused; nothing from it runs.
+  take only `teams/<product>.yaml`, read as git blobs (never checked out, so no `.gitattributes` or filter
+  applies) and parsed with `safe_load`; nothing from it runs. `independent-approval` judges only pull requests
+  into `main`, and takes the paths a commit changes from `git diff`, not from the pull request's file list.
   Pull requests from forks are skipped. A review (`pull_request_review`, which has no `_target` form) starts
   `review`, which holds no secret and no permission; `independent-approval` then runs from main and judges the
   pull request again through the API. The pull request's own code is tested by `tests`, a plain `pull_request`
