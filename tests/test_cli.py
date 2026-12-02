@@ -138,3 +138,13 @@ def test_a_symbolic_link_in_the_commit_judged_is_refused(tmp_path: Path, monkeyp
     assert r.code == 1
     assert "teams/x.yaml at " in r.out
     assert "is not a plain file (git mode 120000)" in r.out
+
+
+def test_old_python_is_refused_at_startup(tmp_path: Path) -> None:
+    """The entry points say which Python they need instead of failing on syntax they don't know."""
+    script = Path(__file__).parent.parent / "scripts" / "access.py"
+    shim = tmp_path / "run.py"
+    shim.write_text(f"import sys\nsys.version_info = (3, 9, 0)\nexec(open({str(script)!r}).read())\n")
+    r = subprocess.run([sys.executable, str(shim), "check"], capture_output=True, text=True)
+    assert r.returncode == 1
+    assert r.stderr.strip() == "Python 3.10 or later is needed; this is 3.9."
