@@ -12,6 +12,9 @@ jobs:
   declined:
     if: github.event.pull_request.merged == false
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
+    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

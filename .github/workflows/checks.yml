@@ -33,6 +33,9 @@ jobs:
 
   checks:
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
+    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 15
     steps:
       # main's scripts with the pull request's team files: a pull request can't change the code that checks it
@@ -63,7 +66,13 @@ jobs:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          # The installation's own permissions and repositories: this reads the teams and access of every repository the files manage.
+          # Every repository of the installation (the plan reads the access of each one the files manage), but
+          # only reading: org members and teams, and each repository's teams, collaborators and invitations.
+          # Writing: the plan comment on this pull request.
+          permission-members: read
+          permission-administration: read
+          permission-pull-requests: write
+          permission-issues: write
 
       - name: Preview the changes in GitHub
         # --base HEAD: main. A new team that already exists in GitHub is refused unless adopt_teams names it.

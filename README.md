@@ -8,18 +8,29 @@ on the next run.
 
 ## How a change happens
 
-1. Someone fills in the form in [access-requests](https://github.com/test-access-sandbox/access-requests/issues/new/choose),
-   or edits a product file in GitHub (✏️, then "Propose changes") with a `Reason:` line in the description.
-2. A bot edits the product's file and opens a pull request here (for form requests).
+1. Someone fills in a form in [access-requests](https://github.com/test-access-sandbox/access-requests/issues/new/choose).
+   That is the only way in for product teams: product admins can read this repository and review here, but not
+   push to it. Pull requests from forks don't pass (`checks` and `independent-approval` need the App's key,
+   which fork runs never get). Only the backup team (`backup_team`) pushes here, for changes the forms don't
+   cover, with a `Reason:` line in the description.
+2. The access App edits the product's file on a branch `request-<N>` (its commits are made through the API,
+   so GitHub verifies them) and opens a pull request here.
 3. `checks` runs the rules and comments what merging would change in GitHub.
 4. `independent-approval` works out who may approve and asks them: **the product's admins** (`<product>-admins`,
    as the file is on main), never the person who asked, anyone who pushed to the pull request, or anyone whose
-   access goes up. When no admin is left, the backup team (`backup_team`) approves. Changes outside `teams/`
-   always need the backup team.
+   access goes up. When no admin is left, the backup team approves. The backup team also approves changes
+   outside `teams/`, new or removed product files, and any change to what a product is: a repository added, a
+   new team, or a team moved under another parent.
 5. After that approval, merge. `apply` makes GitHub match the files and tells the requester. It also runs every
-   morning, undoing anything changed by hand.
+   morning, undoing anything changed by hand, and catching up on any request a skipped run did not tell.
 
-Closing a pull request with a comment declines it: the requester sees the comment.
+Closing a pull request with a comment declines it: the requester sees the latest comment of a product admin or
+of the backup team.
+
+Who asked is never read from text anyone can edit. For the App's pull requests it is the author of request
+issue `<N>` (from the branch name), read through the API, and only while every commit on the branch is the
+App's own; a commit by anyone else makes it that person's pull request, judged as such. Logins are compared in
+lower case everywhere, and only reviews of the commit being judged count.
 
 ## Modes
 
@@ -45,9 +56,16 @@ Outside collaborators get a new invitation.
 
 ## Rules the checks enforce
 
-- Team names start with the product name; child teams sit under the product team.
-- `-admins` has 1 or 2 people, and they approve changes; only `-admins` has admin. Only `-maintainers` has
-  maintain (3 at most).
+- Team names start with the product name; child teams sit under the product team, at most 3 levels deep,
+  with no loops.
+- `-admins` has 1 or 2 people, and they approve changes. It has admin on every repository of the product, and
+  only `-admins` has admin. Only `-maintainers` has maintain (3 at most).
+- No product lists the access or request repository or `.github`, or uses the name of the backup team, the
+  all-members team, a `keep_teams` team or either repository.
+- A login appears once, whatever its capitals.
+- Product files and config.yaml are plain files, not symbolic links.
+- A team that is new to the files but already exists in GitHub is refused unless config.yaml `adopt_teams`
+  names it: the backup team adopts an existing team on purpose, with its members and access.
 - Developers never write to the repositories listed under `infrastructure:`.
 - Everyone in a team is under `people:` with a work email.
 - A repository belongs to one product file only.
@@ -74,13 +92,39 @@ scripts/ghaccess/
   plan.py       the changes that make GitHub match the files, and applying them
   changes.py    whose access goes up or down between two versions of the files
   approval.py   who may approve a pull request; automatic approval of low-risk changes
+  origin.py     where a pull request came from: the App, the request issue, who asked
   notify.py     comments on the request issues after apply, or when a pull request is declined
   cli.py        the commands
 tests/          pytest, against an in-memory GitHub (tests/fake_github.py)
 ```
 
-The workflows need the repository variable `APP_ID` and secret `APP_PRIVATE_KEY` (the access App), and
-`REQUEST_REPO` when the request repository is not called `access-requests`.
+## Settings in GitHub
+
+The workflows need:
+
+- the variable `APP_ID` (the access App), and `REQUEST_REPO` when the request repository is not called
+  `access-requests`;
+- an environment, `access-bot` (or the name in the variable `APP_ENVIRONMENT`), holding the secret
+  `APP_PRIVATE_KEY`. Not a repository secret: in the environment, only the runs it allows can read it.
+  Allow the branch `main` (apply) and the ref pattern `refs/pull/*/merge` (checks, approval and declined run
+  on pull requests, and that is their ref). Nothing else. No required reviewers, or every run waits for one.
+
+  The trade-off: a pull request's workflow comes from its own branch, so whoever can push a branch here can
+  change `checks` or `approval` in a pull request and reach the key. That is why only the backup team and the
+  App may write to this repository (product admins get Read: config.yaml `admins_on_access_repo`), and why the
+  App has no Workflows permission, so it can't change workflows. The environment stops a branch push from
+  using the key outside a pull request. Moving those jobs to `pull_request_target` would let the environment
+  allow `main` only, at the cost of a trigger that needs great care; not done here. Each run in an environment
+  also shows as a deployment on the pull request.
+- the access App installed with: Members read and write (teams), Administration read and write (repository
+  teams and collaborators), Contents read, Pull requests and Issues read and write, Commit statuses read and
+  write. Each workflow asks for less when it can (the `permission-*` lines).
+- branch protection on `main`: require the status checks `checks` (from GitHub Actions) and
+  `independent-approval` **from the access App** (its app ID, not GitHub Actions' 15368), so a workflow's
+  `GITHUB_TOKEN` can't post a passing status; no required approval count (independent-approval decides; it
+  reads reviews through the API, so reviewers need only Read); code owner review on; no bypass but the backup
+  team.
+- team access to this repository, which `apply` keeps: the backup team Write (or more), product admins Read.
 
 ## Development
 

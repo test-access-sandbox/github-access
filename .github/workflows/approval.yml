@@ -1,5 +1,6 @@
 # Who may approve this pull request, and has one of them? The result is the commit status
-# `independent-approval`, required on main from GitHub Actions only.
+# `independent-approval` on the event's head commit, posted by the access App and required on main from that
+# App only.
 # The product's admins approve, never the person who asked, anyone who pushed, or anyone whose access goes
 # up; the iam team when no admin is left, and for anything outside teams/.
 # The script runs from main, not from the pull request, so a pull request can't change the check that judges it.
@@ -23,6 +24,9 @@ concurrency:
 jobs:
   approval-runner:
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
+    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

@@ -18,6 +18,9 @@ concurrency:
 jobs:
   apply:
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
+    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -33,7 +36,13 @@ jobs:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          # The installation's own permissions and repositories: this changes the org's teams and the access of every repository the files manage.
+          # Every repository of the installation: this changes the org's teams and the access of every repository
+          # the files manage. Only what that takes: teams and their members, repository access, reading merged
+          # pull requests here, and telling the requests.
+          permission-members: write
+          permission-administration: write
+          permission-pull-requests: read
+          permission-issues: write
 
       # Every run tells each request whose pull request is merged into this commit and is still open, so a
       # run GitHub cancelled (it keeps one pending run) is caught up by the next one, the schedule included.
