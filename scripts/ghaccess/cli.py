@@ -1,0 +1,174 @@
+"""Check the product files in teams/, preview what they would change in GitHub, and apply them.
+
+  python scripts/access.py check                 the rules every file must follow (no GitHub calls)
+  python scripts/access.py plan [--comment-pr N] what apply would change; optionally posted on PR N
+  python scripts/access.py apply [--notify SHA]  make GitHub match the files; tell the requester
+  python scripts/access.py declined N            PR N was closed unmerged; tell the requester why
+  python scripts/access.py approval N BASE_SHA   PR N has an approval from someone allowed to give it
+
+plan, apply, declined and approval need GH_TOKEN: an installation token of the access App.
+
+Who approves: the people in the product's `-admins` team, as the file is on main. Never the person who
+asked, anyone who pushed to the pull request, or anyone whose access goes up. When no admin is left, the
+backup team (config.yaml `backup_team`) approves. Changes outside teams/ need the backup team.
+
+mode: additive (the default) creates teams and grants access but removes nothing, listing what enforce
+would remove. mode: enforce also removes undeclared teams and direct grants from the product's repositories.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+
+from .approval import approval
+from .github import GitHubClient, Transport, path
+from .model import APPROVAL_MARK, GIT_REF, PLAN_MARK, Config, load
+from .notify import declined, notify_applied
+from .plan import apply, markdown, plan
+from .rules import check
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
+def git_ref(value: str) -> str:
+    if not GIT_REF.match(value):
+        raise argparse.ArgumentTypeError(f"not a git ref: {value!r}")
+    return value
+
+
+def sha(value: str) -> str:
+    if not SHA.match(value):
+        raise argparse.ArgumentTypeError(f"not a commit SHA: {value!r}")
+    return value
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="access.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    sub.add_parser("check", help="the rules every file must follow (no GitHub calls)")
+    pl = sub.add_parser("plan", help="what apply would change")
+    pl.add_argument("--comment-pr", type=int, metavar="N", help="post the plan on pull request N")
+    ap = sub.add_parser("apply", help="make GitHub match the files")
+    ap.add_argument("--notify", type=sha, metavar="SHA", help="tell the requests merged in commit SHA")
+    de = sub.add_parser("declined", help="PR N was closed unmerged: tell the requester why")
+    de.add_argument("pr", type=int, metavar="N")
+    av = sub.add_parser("approval", help="PR N has an approval from someone allowed to give it")
+    av.add_argument("pr", type=int, metavar="N")
+    av.add_argument("base", type=git_ref, metavar="BASE_SHA", help="the git ref of main, e.g. HEAD")
+    return p
+
+
+def summary(text: str) -> None:
+    """Add to the workflow run's summary page, when running in GitHub Actions."""
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write(text + "\n")
+
+
+def upsert_comment(gh: GitHubClient, cfg: Config, n: int, mark: str, body: str) -> None:
+    """Post `body` on PR n, or edit the comment that carries `mark` if there is one already."""
+    org, repo = cfg["org"], cfg.get("access_repo", "github-access")
+    comments = gh.paginate(path("repos", org, repo, "issues", n, "comments"))
+    mine = [c for c in comments if mark in (c.get("body") or "")]
+    if mine:
+        gh.request("PATCH", path("repos", org, repo, "issues", "comments", mine[0]["id"]), {"body": body})
+    else:
+        gh.request("POST", path("repos", org, repo, "issues", n, "comments"), {"body": body})
+
+
+def client(transport: Transport | None) -> GitHubClient:
+    token = os.environ.get("GH_TOKEN")
+    if not token:
+        sys.exit("GH_TOKEN is not set: plan, apply, declined and approval need the access App's token.")
+    return GitHubClient(token, transport=transport)
+
+
+def main(argv: list[str] | None = None, *, root: str | None = None, transport: Transport | None = None) -> int:
+    args = parser().parse_args(argv)
+    root = root or ROOT
+    cfg, files = load(root)
+    errs = check(cfg, files)
+    if args.command == "check":
+        if errs:
+            print("The files break these rules:\n" + "\n".join(f"- {e}" for e in errs))
+            summary("### Checks failed\n\n" + "\n".join(f"- {e}" for e in errs))
+            return 1
+        print(f"All {len(files)} product files follow the rules.")
+        return 0
+    if errs:
+        sys.exit("Fix the files first:\n" + "\n".join(f"- {e}" for e in errs))
+    gh = client(transport)
+    org, repo = cfg["org"], cfg.get("access_repo", "github-access")
+
+    if args.command == "approval":
+        result = approval(cfg, files, args.pr, args.base, gh, root)
+        print(result.text)
+        summary(result.text)
+        upsert_comment(gh, cfg, args.pr, APPROVAL_MARK, f"{APPROVAL_MARK}\n{result.text}")
+        if not result.ok and result.ask:
+            requested = path("repos", org, repo, "pulls", args.pr, "requested_reviewers")
+            already = {u["login"] for u in gh.get(requested)["users"]}
+            if not already & set(result.ask):
+                gh.request("POST", requested, {"reviewers": result.ask[:10]}, ok=(422,))
+        # The result is a commit status named independent-approval, posted with the workflow's own token so
+        # branch protection can require it from GitHub Actions only. A status of the same name is replaced on
+        # every run, unlike a job result, where an early failure would stay next to a later success.
+        head = gh.get(path("repos", org, repo, "pulls", args.pr))["head"]["sha"]
+        status_token = os.environ.get("STATUS_TOKEN")
+        if status_token:
+            server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+            run = f"{server}/{org}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+            desc = (
+                "Approved by someone allowed to approve"
+                if result.ok
+                else "Waiting for an approval that counts (see comment)"
+            )
+            gh.with_token(status_token).request(
+                "POST",
+                path("repos", org, repo, "statuses", head),
+                {
+                    "state": "success" if result.ok else "failure",
+                    "context": "independent-approval",
+                    "description": desc,
+                    "target_url": run,
+                },
+            )
+        elif not result.ok:
+            return 1  # run by hand without a status token: report through the exit code
+
+    elif args.command == "plan":
+        the_plan = plan(cfg, files, gh)
+        text = markdown(
+            [s.description for s in the_plan.steps],
+            the_plan.notes,
+            "### What merging this changes in GitHub",
+            the_plan.held,
+        )
+        print(text)
+        summary(text)
+        if args.comment_pr is not None:
+            body = (
+                f"{PLAN_MARK}\n{text}\n\n"
+                "<sub>Compared with GitHub as it is now. Updated on every push to this pull request.</sub>"
+            )
+            upsert_comment(gh, cfg, args.comment_pr, PLAN_MARK, body)
+
+    elif args.command == "apply":
+        the_plan = plan(cfg, files, gh)
+        done, failed = apply(gh, the_plan)
+        text = markdown(done, the_plan.notes + [f"Failed: {f}" for f in failed], "### Applied", the_plan.held)
+        summary(text)
+        if args.notify:
+            notify_applied(gh, cfg, files, args.notify, bool(failed), root)
+        if failed:
+            return 1
+
+    elif args.command == "declined":
+        declined(gh, cfg, args.pr)
+    return 0

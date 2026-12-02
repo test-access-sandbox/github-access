@@ -1,0 +1,70 @@
+"""How access changes between two versions of the product files. Pure functions, no GitHub calls."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .model import LEVEL, RANK, Files, ProductFile, access_of
+
+
+def raised(before: Files, after: Files) -> set[str]:
+    """Logins whose access goes up from `before` to `after`: a new repository, a higher level, a new outside grant."""
+    logins: set[str] = set()
+    for d in after.values():
+        logins |= set(d.get("people") or {})
+    out = {
+        login
+        for login in logins
+        if any(
+            RANK[lvl] > RANK.get(access_of(before, login).get(r, ""), -1)
+            for r, lvl in access_of(after, login).items()
+        )
+    }
+
+    def grants(files: Files) -> dict[tuple[str, str], str]:
+        return {
+            (oc["repository"], oc["login"]): LEVEL[oc["permission"]]
+            for d in files.values()
+            for oc in d.get("outside_collaborators") or []
+        }
+
+    b = grants(before)
+    out |= {login for (r, login), lvl in grants(after).items() if RANK[lvl] > RANK.get(b.get((r, login), ""), -1)}
+    return out
+
+
+def lowered(before: Files, after: Files) -> set[str]:
+    """Logins whose access goes down from `before` to `after`: a repository lost or a lower level."""
+    logins: set[str] = set()
+    for d in before.values():
+        logins |= set(d.get("people") or {})
+        for t in (d.get("teams") or {}).values():
+            logins |= set(t.get("members") or [])
+    return {
+        login
+        for login in logins
+        if any(
+            RANK[lvl] > RANK.get(access_of(after, login).get(r, ""), -1)
+            for r, lvl in access_of(before, login).items()
+        )
+    }
+
+
+def lost_admin(before: Files, after: Files, login: str) -> bool:
+    """True when `login` has Admin on a repository before and not after."""
+    now = access_of(after, login)
+    return any(lvl == "admin" and now.get(r) != "admin" for r, lvl in access_of(before, login).items())
+
+
+def membership_only(a: ProductFile, b: ProductFile) -> bool:
+    """True when two versions of a product file differ only in who is in the teams (members and people)."""
+
+    def strip(d: ProductFile) -> Any:
+        d = json.loads(json.dumps(d))
+        d.pop("people", None)
+        for t in (d.get("teams") or {}).values():
+            t.pop("members", None)
+        return d
+
+    return bool(strip(a) == strip(b))

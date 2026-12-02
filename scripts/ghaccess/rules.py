@@ -1,0 +1,97 @@
+"""The rules every product file must follow. No GitHub calls."""
+
+from __future__ import annotations
+
+import datetime
+import os
+
+from .model import EMAIL, LEVEL, LOGIN, MAX_MEMBERS, MODES, RANK, Config, Files, admins_of, mode_of
+
+
+def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list[str]:
+    """Every rule a product file must follow. Returns a list of problems, empty when all is well."""
+    errs: list[str] = []
+    repo_files: dict[str, set[str]] = {}
+    team_files: dict[str, str] = {}
+    today = today or datetime.date.today()
+    for path, d in files.items():
+
+        def e(msg: str, path: str = path) -> None:
+            errs.append(f"{path}: {msg}")
+
+        p = d.get("product")
+        if not p or os.path.basename(path) != f"{p}.yaml":
+            e("`product:` must match the file name")
+            continue
+        people = d.get("people") or {}
+        for login, mail in people.items():
+            if not LOGIN.match(str(login)):
+                e(f"`{login}` is not a GitHub login")
+            if not EMAIL.match(str(mail or "")):
+                e(f"{login} needs a work email under people")
+        if "owners" in d:
+            e(f"`owners:` is no longer used: the people in `{p}-admins` approve changes. Remove it")
+        if mode_of(d) not in MODES:
+            e(f"`mode:` must be one of {', '.join(MODES)}")
+        infra = set(d.get("infrastructure") or [])
+        teams = d.get("teams") or {}
+        if p not in teams:
+            e(f"needs the product team `{p}`")
+        if f"{p}-admins" not in teams or not admins_of(d):
+            e(f"needs `{p}-admins` with at least one person: they approve changes to this file")
+        for name, t in teams.items():
+            t = t or {}
+            where = f"team {name}"
+            if name == cfg["everyone_team"]:
+                e(f"{where}: this name is kept for the all-members team")
+            if name != p and not name.startswith(p + "-"):
+                e(f"{where}: the name must start with `{p}-`")
+            if name in team_files:
+                e(f"{where}: also declared in {team_files[name]}")
+            team_files[name] = path
+            parent = t.get("parent")
+            if name == p and parent:
+                e(f"{where}: the product team has no parent")
+            if name != p and parent not in teams:
+                e(f"{where}: `parent:` must be a team in this file")
+            perm = t.get("permission")
+            if perm not in LEVEL:
+                e(f"{where}: permission must be one of {', '.join(LEVEL)}")
+                continue
+            if perm == "admin" and not name.endswith("-admins"):
+                e(f"{where}: only an -admins team may have admin")
+            if perm == "maintain" and not name.endswith("-maintainers"):
+                e(f"{where}: only a -maintainers team may have maintain")
+            members = t.get("members") or []
+            if len(members) != len(set(members)):
+                e(f"{where}: someone is listed twice")
+            for m in members:
+                if m not in people:
+                    e(f"{where}: {m} must be listed under people, with their email")
+            for suffix, most in MAX_MEMBERS.items():
+                if name.endswith(suffix) and len(members) > most:
+                    e(f"{where}: {len(members)} people, at most {most}")
+            repos = t.get("repositories") or []
+            writes_infra = sorted(infra & set(repos))
+            if writes_infra and RANK[LEVEL[perm]] >= RANK["push"] and perm not in ("maintain", "admin"):
+                e(f"{where}: developers only read infrastructure ({', '.join(writes_infra)})")
+            for r in repos:
+                repo_files.setdefault(r, set()).add(path)
+        for oc in d.get("outside_collaborators") or []:
+            who = f"outside collaborator {oc.get('login')}"
+            for key in ("login", "repository", "permission", "sponsor", "reason", "expires"):
+                if not oc.get(key):
+                    e(f"{who}: needs `{key}`")
+            if oc.get("permission") not in ("read", "triage", "write"):
+                e(f"{who}: write at most")
+            if oc.get("sponsor") and oc["sponsor"] not in people:
+                e(f"{who}: the sponsor must be listed under people")
+            exp = oc.get("expires")
+            if isinstance(exp, datetime.date) and exp < today:
+                e(f"{who}: expired on {exp}; renew it or remove the entry")
+            if oc.get("repository"):
+                repo_files.setdefault(oc["repository"], set()).add(path)
+    for r, paths in sorted(repo_files.items()):
+        if len(paths) > 1:
+            errs.append(f"repository {r} is in more than one product file: {', '.join(sorted(paths))}")
+    return errs

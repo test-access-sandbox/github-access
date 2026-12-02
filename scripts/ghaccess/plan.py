@@ -1,0 +1,280 @@
+"""The changes that make GitHub match the files, and applying them.
+
+A plan is a list of `Step`s: plain data (a description and one API call), so it can be printed, tested and
+compared without a network. Removals in additive products are not steps: they are listed as *held*.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from .github import GitHubClient, GitHubError, path
+from .model import LEVEL, WORD, Config, Files, mode_of
+from .state import OrgState, current
+
+
+@dataclass
+class DesiredTeam:
+    parent: str | None
+    members: set[str]
+    repos: dict[str, str]  # repo -> permission (pull, triage, push, maintain, admin)
+    mode: str
+
+
+@dataclass(frozen=True)
+class Step:
+    """One change: a description for people, and the API call that makes it."""
+
+    description: str
+    method: str
+    path: str
+    body: dict[str, Any] | None = None
+    parent_team: str | None = None  # set body["parent_team_id"] to this team's id when applied
+    creates_team: str | None = None  # remember the new team's id, for its child teams
+
+
+@dataclass
+class Plan:
+    steps: list[Step] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
+    team_ids: dict[str, int] = field(default_factory=dict)  # existing teams; apply adds the ones it creates
+
+
+def desired(
+    cfg: Config, files: Files, org_members: set[str] | list[str]
+) -> tuple[dict[str, DesiredTeam], set[str], dict[tuple[str, str], str], dict[str, str]]:
+    """What GitHub should look like: teams, the repositories the files manage, outside collaborators, modes."""
+    teams: dict[str, DesiredTeam] = {}
+    managed: set[str] = set()
+    outside: dict[tuple[str, str], str] = {}
+    modes: dict[str, str] = {}
+    for d in files.values():
+        mode = mode_of(d)
+        for name, t in d["teams"].items():
+            repos = {r: LEVEL[t["permission"]] for r in t.get("repositories") or []}
+            teams[name] = DesiredTeam(t.get("parent"), set(t.get("members") or []), repos, mode)
+            managed |= set(repos)
+            modes.update({r: mode for r in repos})
+        for oc in d.get("outside_collaborators") or []:
+            outside[(oc["repository"], oc["login"])] = LEVEL[oc["permission"]]
+            managed.add(oc["repository"])
+            modes[oc["repository"]] = mode
+    teams[cfg["everyone_team"]] = DesiredTeam(None, set(org_members), {cfg["request_repo"]: "pull"}, "enforce")
+    # Admins approve their product's pull requests, and GitHub only counts approvals from people with
+    # write access to the access repository. Main stays protected, so this lets them review, not merge alone.
+    if cfg.get("access_repo"):
+        for name, dt in teams.items():
+            if name.endswith("-admins"):
+                dt.repos[cfg["access_repo"]] = "push"
+    return teams, managed, outside, modes
+
+
+def plan(cfg: Config, files: Files, gh: GitHubClient) -> Plan:
+    """Read GitHub and work out the changes that make it match the files."""
+    teams_d, managed, _, _ = desired(cfg, files, [])
+    now = current(cfg, managed, list(teams_d), gh)
+    return diff(cfg, files, now)
+
+
+def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
+    """The changes from `now` to the files. Pure: no GitHub calls."""
+    org = cfg["org"]
+    teams_d, managed, outside, modes = desired(cfg, files, now.members)
+    out = Plan(team_ids={s: t.id for s, t in now.teams.items()})
+    keep = set(cfg.get("keep_teams") or [])
+    special = {cfg["request_repo"], cfg.get("access_repo") or cfg["request_repo"]}
+
+    def remove(desc: str, step: Step, additive: bool) -> None:
+        """A removal: done in enforce mode; in additive mode only listed, as what enforce would remove."""
+        if additive:
+            out.held.append(desc)
+        else:
+            out.steps.append(step)
+
+    def ancestors(slug: str) -> list[str]:
+        chain: list[str] = []
+        cur = teams_d[slug].parent if slug in teams_d else None
+        while cur:
+            chain.append(cur)
+            cur = teams_d[cur].parent if cur in teams_d else None
+        return chain
+
+    # Teams, parents first.
+    order = sorted(teams_d, key=lambda s: (len(ancestors(s)), s))
+    for slug in order:
+        want = teams_d[slug]
+        have = now.teams.get(slug)
+        if have is None:
+            out.steps.append(
+                Step(
+                    f"Create team `{slug}`" + (f" under `{want.parent}`" if want.parent else ""),
+                    "POST",
+                    path("orgs", org, "teams"),
+                    {"name": slug, "privacy": "closed"},
+                    parent_team=want.parent,
+                    creates_team=slug,
+                )
+            )
+        elif have.parent != want.parent:
+            out.steps.append(
+                Step(
+                    f"Move team `{slug}` under `{want.parent}`",
+                    "PATCH",
+                    path("orgs", org, "teams", slug),
+                    {} if want.parent else {"parent_team_id": None},
+                    parent_team=want.parent,
+                )
+            )
+
+    # Members.
+    for slug in order:
+        wanted = teams_d[slug].members
+        current_members = now.teams[slug].members if slug in now.teams else {}
+        for login in sorted(wanted - set(current_members)):
+            if login not in now.members:
+                out.notes.append(
+                    f"@{login} is not a member of {org}, so is not added to `{slug}`. Invite them to the org first."
+                )
+                continue
+            out.steps.append(
+                Step(
+                    f"Add @{login} to `{slug}`",
+                    "PUT",
+                    path("orgs", org, "teams", slug, "memberships", login),
+                    {"role": "member"},
+                )
+            )
+        for login, role in sorted(current_members.items()):
+            if login not in wanted:
+                remove(
+                    f"Remove @{login} from `{slug}` (not in the file)",
+                    Step(
+                        f"Remove @{login} from `{slug}` (not in the file)",
+                        "DELETE",
+                        path("orgs", org, "teams", slug, "memberships", login),
+                    ),
+                    teams_d[slug].mode == "additive",
+                )
+            elif role == "MAINTAINER" and login not in now.owners:  # GitHub makes org owners maintainers
+                out.steps.append(
+                    Step(
+                        f"Make @{login} a plain member of `{slug}` (the team-maintainer role is not used)",
+                        "PUT",
+                        path("orgs", org, "teams", slug, "memberships", login),
+                        {"role": "member"},
+                    )
+                )
+
+    # Team access to repositories. The request and access repositories: only our own grants, never removals.
+    for r in sorted(managed | special):
+        if r not in now.existing_repos:
+            out.notes.append(f"Repository `{r}` does not exist in {org}.")
+            continue
+        want_teams = {s: t.repos[r] for s, t in teams_d.items() if r in t.repos}
+        have_teams = now.repos.get(r, {})
+        for slug, lvl in sorted(want_teams.items()):
+            if have_teams.get(slug) != lvl:
+                was = f" (now {WORD.get(have_teams[slug], have_teams[slug])})" if slug in have_teams else ""
+                out.steps.append(
+                    Step(
+                        f"Give `{slug}` {WORD[lvl]} on `{r}`{was}",
+                        "PUT",
+                        path("orgs", org, "teams", slug, "repos", org, r),
+                        {"permission": lvl},
+                    )
+                )
+        if r not in managed:
+            continue  # the request and access repositories: only our grants, nothing removed
+        additive = modes.get(r) == "additive"
+        for slug, lvl in sorted(have_teams.items()):
+            if slug in want_teams:
+                continue
+            if slug in teams_d and any(a in want_teams for a in ancestors(slug)):
+                continue  # access inherited from a parent team, which is declared
+            if slug in keep:
+                out.notes.append(f"`{slug}` keeps {WORD.get(lvl, lvl)} on `{r}` (keep_teams in config.yaml).")
+                continue
+            desc = f"Remove `{slug}` from `{r}` (now {WORD.get(lvl, lvl)}; not in any file)"
+            remove(desc, Step(desc, "DELETE", path("orgs", org, "teams", slug, "repos", org, r)), additive)
+
+    # Direct grants: only the outside collaborators in the files.
+    for r in sorted(managed):
+        if r not in now.existing_repos:
+            continue
+        additive = modes.get(r) == "additive"
+        for login, role in sorted(now.direct[r].items()):
+            want_level = outside.get((r, login))
+            if want_level is None:
+                desc = f"Remove the direct grant of @{login} on `{r}` ({role})"
+                remove(desc, Step(desc, "DELETE", path("repos", org, r, "collaborators", login)), additive)
+            elif role != {"pull": "read", "push": "write"}.get(want_level, want_level):
+                out.steps.append(
+                    Step(
+                        f"Set @{login} to {WORD[want_level]} on `{r}`",
+                        "PUT",
+                        path("repos", org, r, "collaborators", login),
+                        {"permission": want_level},
+                    )
+                )
+        for login, inv in sorted(now.invites[r].items()):
+            if (r, login) not in outside:
+                desc = f"Cancel the invitation of @{login} to `{r}`"
+                remove(desc, Step(desc, "DELETE", path("repos", org, r, "invitations", inv)), additive)
+        for (rr, login), lvl in sorted(outside.items()):
+            if rr == r and login not in now.direct[r] and login not in now.invites[r]:
+                out.steps.append(
+                    Step(
+                        f"Invite outside collaborator @{login} to `{r}` with {WORD[lvl]}",
+                        "PUT",
+                        path("repos", org, r, "collaborators", login),
+                        {"permission": lvl},
+                    )
+                )
+
+    if out.held:
+        out.notes.append(
+            "Additive mode: the removals listed under *Held* happen only after the product switches to "
+            "`mode: enforce`."
+        )
+    return out
+
+
+def run_step(gh: GitHubClient, step: Step, team_ids: dict[str, int]) -> None:
+    """Make one change. Raises GitHubError when GitHub refuses it."""
+    body = dict(step.body) if step.body is not None else None
+    if step.parent_team is not None:
+        body = dict(body or {}, parent_team_id=team_ids[step.parent_team])
+    data = gh.request(step.method, step.path, body).data
+    if step.creates_team:
+        team_ids[step.creates_team] = data["id"]
+
+
+def apply(
+    gh: GitHubClient, the_plan: Plan, log: Callable[[str], None] = print
+) -> tuple[list[str], list[str]]:
+    """Make every change in the plan, carrying on past failures. Returns (done, failed) descriptions."""
+    done: list[str] = []
+    failed: list[str] = []
+    team_ids = dict(the_plan.team_ids)
+    for step in the_plan.steps:
+        try:
+            run_step(gh, step, team_ids)
+            done.append(step.description)
+            log(f"done: {step.description}")
+        except GitHubError as err:
+            failed.append(f"{step.description}: {err}")
+            log(f"FAILED: {step.description}: {err}")
+    return done, failed
+
+
+def markdown(steps: list[str], notes: list[str], title: str, held: list[str] | tuple[str, ...] = ()) -> str:
+    lines = [title, ""]
+    lines += [f"- {d}" for d in steps] or ["Nothing: GitHub already matches the files."]
+    if held:
+        lines += ["", "**Held (additive mode): what `mode: enforce` would remove**", ""] + [f"- {h}" for h in held]
+    if notes:
+        lines += ["", "**Notes**", ""] + [f"- {n}" for n in notes]
+    return "\n".join(lines)

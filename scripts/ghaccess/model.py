@@ -1,0 +1,89 @@
+"""The product files: reading them, and what access they give.
+
+A product file (teams/<product>.yaml) is kept as the plain dict YAML gives, so the rules, the plan and the
+approval logic all read the same structure the people editing the files see.
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import re
+import subprocess
+from typing import Any
+
+import yaml
+
+Config = dict[str, Any]
+ProductFile = dict[str, Any]
+Files = dict[str, ProductFile]  # path relative to the repository root (teams/x.yaml) -> its content
+
+LEVEL = {"read": "pull", "triage": "triage", "write": "push", "maintain": "maintain", "admin": "admin"}
+RANK = {"pull": 0, "triage": 1, "push": 2, "maintain": 3, "admin": 4}
+WORD = {"pull": "Read", "triage": "Triage", "push": "Write", "maintain": "Maintain", "admin": "Admin"}
+MAX_MEMBERS = {"-maintainers": 3, "-admins": 2}
+MODES = ("additive", "enforce")
+PLAN_MARK = "<!-- access-plan -->"
+APPROVAL_MARK = "<!-- access-approval -->"
+LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+GIT_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./^~-]*$")  # HEAD, a SHA, SHA^1: never an option
+
+
+def load(root: str) -> tuple[Config, Files]:
+    """config.yaml and every teams/*.yaml under `root`."""
+    with open(os.path.join(root, "config.yaml")) as f:
+        cfg: Config = yaml.safe_load(f)
+    files: Files = {}
+    for path in sorted(glob.glob(os.path.join(root, "teams", "*.yaml"))):
+        with open(path) as f:
+            files[os.path.relpath(path, root)] = yaml.safe_load(f) or {}
+    return cfg, files
+
+
+def _git(root: str, *args: str) -> str:
+    return subprocess.run(["git", "-C", root, *args], check=True, capture_output=True, text=True).stdout
+
+
+def files_at(root: str, ref: str) -> Files:
+    """The product files as they are at a git ref, e.g. the pull request's base.
+
+    Raises subprocess.CalledProcessError when git can't read the ref (e.g. a commit with no parent).
+    """
+    if not GIT_REF.match(ref):
+        raise ValueError(f"not a git ref: {ref!r}")
+    out: Files = {}
+    for name in _git(root, "ls-tree", "--name-only", ref, "teams/").split():
+        if name.endswith(".yaml"):
+            out[name] = yaml.safe_load(_git(root, "show", f"{ref}:{name}")) or {}
+    return out
+
+
+def mode_of(d: ProductFile) -> str:
+    return str(d.get("mode") or "additive")
+
+
+def admins_of(d: ProductFile) -> list[str]:
+    """The people who approve changes to this product file: its -admins team."""
+    p = d.get("product")
+    return list(((d.get("teams") or {}).get(f"{p}-admins") or {}).get("members") or [])
+
+
+def access_of(files: Files, login: str) -> dict[str, str]:
+    """{repo: level} that `login` gets from the files, counting what child teams inherit."""
+    out: dict[str, str] = {}
+    for d in files.values():
+        teams = d["teams"]
+        for name, t in teams.items():
+            if login not in (t.get("members") or []):
+                continue
+            chain, cur = [], name
+            while cur:
+                chain.append(cur)
+                cur = teams[cur].get("parent")
+            for tn in chain:
+                lvl = LEVEL[teams[tn]["permission"]]
+                for r in teams[tn].get("repositories") or []:
+                    if RANK[lvl] > RANK.get(out.get(r, ""), -1):
+                        out[r] = lvl
+    return out
