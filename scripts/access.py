@@ -655,8 +655,22 @@ def main():
                 if failed:
                     tell(cfg, number, f"Approved in {pr['html_url']}, but applying it failed. DevSecOps has been told.")
                     continue
-                got = access_of(files, login) if login else {}
-                if got:
+                try:
+                    before = files_at(f"{sha}^1")
+                    changed = sorted(raised(before, files) | lowered(before, files))
+                except subprocess.CalledProcessError:
+                    changed = [login] if login else []
+                if changed and changed != [login]:   # someone asked for other people: one line each
+                    lines = []
+                    for c in changed:
+                        got = access_of(files, c)
+                        by_level = {}
+                        for r, l in sorted(got.items()):
+                            by_level.setdefault(WORD[l], []).append(f"`{r}`")
+                        lines.append(f"- @{c}: " + ("; ".join(f"{w} on {', '.join(rs)}" for w, rs in by_level.items())
+                                                    if got else "no access through any product team"))
+                    text = "Done. Access now, through their teams:\n\n" + "\n".join(lines) + f"\n\nApproved in {pr['html_url']}."
+                elif (got := access_of(files, login) if login else {}):
                     rows = "\n".join(f"| `{r}` | {WORD[l]} |" for r, l in sorted(got.items()))
                     text = (f"Done. @{login}'s access now, through their teams:\n\n| Repository | Access |\n| --- | --- |\n{rows}\n\n"
                             f"Approved in {pr['html_url']}.")
