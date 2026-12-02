@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import copy
 from typing import Any
 
 from .model import LEVEL, RANK, Files, ProductFile, access_of
@@ -61,7 +61,7 @@ def membership_only(a: ProductFile, b: ProductFile) -> bool:
     """True when two versions of a product file differ only in who is in the teams (members and people)."""
 
     def strip(d: ProductFile) -> Any:
-        d = json.loads(json.dumps(d))
+        d = copy.deepcopy(d)  # not a JSON round trip: YAML gives dates (expires:), which JSON can't hold
         d.pop("people", None)
         for t in (d.get("teams") or {}).values():
             t.pop("members", None)
