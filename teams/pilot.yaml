@@ -30,7 +30,7 @@ teams:
     parent: pilot
     permission: maintain
     repositories: [pilot-api, pilot-infra]
-    members: []
+    members: [edward-obeng]
 
   pilot-admins:                   # 2 at most; they approve changes to this file
     parent: pilot
