@@ -2,8 +2,8 @@
 
 Only what the plan needs is read:
 - the org's members and owners (two paginated lists);
-- the teams the files declare, with their members, in batched GraphQL queries (25 teams a query)
-  instead of one query per team in the org;
+- the teams the files declare, with their members, in batched GraphQL queries (25 teams a query, more
+  pages only for teams with over 100 members) instead of one query per team in the org;
 - which of the repositories the files name exist, in batched GraphQL queries, instead of listing every
   repository in the org;
 - for each of those repositories: its teams, and for managed ones its direct collaborators and invitations.
@@ -59,8 +59,24 @@ def fetch_teams(gh: GitHubClient, org: str, slugs: list[str]) -> dict[str, TeamS
             if team is None:
                 continue
             members = {e["node"]["login"]: e["role"] for e in team["members"]["edges"]}
+            page = team["members"]["pageInfo"]
+            while page["hasNextPage"]:
+                more = _members_page(gh, org, slug, page["endCursor"])
+                members.update({e["node"]["login"]: e["role"] for e in more["edges"]})
+                page = more["pageInfo"]
             out[slug] = TeamState(team["databaseId"], (team.get("parentTeam") or {}).get("slug"), members)
     return out
+
+
+def _members_page(gh: GitHubClient, org: str, slug: str, after: str) -> dict[str, Any]:
+    query = (
+        "query($org: String!, $slug: String!, $after: String) { organization(login: $org) {\n"
+        f"team(slug: $slug) {{ {TEAM_FIELDS % ', after: $after'} }}\n}} }}"
+    )
+    members: dict[str, Any] = gh.graphql(query, {"org": org, "slug": slug, "after": after})["organization"]["team"][
+        "members"
+    ]
+    return members
 
 
 def existing_repos(gh: GitHubClient, org: str, names: list[str]) -> set[str]:
