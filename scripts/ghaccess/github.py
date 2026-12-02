@@ -95,7 +95,9 @@ class UrllibTransport:
         self._opener = urllib.request.build_opener(_NoCrossHostAuth())
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        req = urllib.request.Request(
+        if not request.url.startswith("https://"):
+            raise ValueError(f"only https URLs are fetched: {request.url}")
+        req = urllib.request.Request(  # noqa: S310 (https only, checked above)
             request.url, data=request.body, method=request.method, headers=dict(request.headers)
         )
         try:

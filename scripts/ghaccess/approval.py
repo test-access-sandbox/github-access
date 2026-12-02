@@ -103,9 +103,7 @@ def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, roo
     approved = {u for u, s in latest.items() if s == "APPROVED"}
     backup_team = cfg.get("backup_team")
     backup = (
-        {m["login"] for m in gh.paginate(path("orgs", org, "teams", backup_team, "members"))}
-        if backup_team
-        else set()
+        {m["login"] for m in gh.paginate(path("orgs", org, "teams", backup_team, "members"))} if backup_team else set()
     )
 
     body = pr.get("body") or ""

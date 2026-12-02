@@ -17,8 +17,7 @@ def raised(before: Files, after: Files) -> set[str]:
         login
         for login in logins
         if any(
-            RANK[lvl] > RANK.get(access_of(before, login).get(r, ""), -1)
-            for r, lvl in access_of(after, login).items()
+            RANK[lvl] > RANK.get(access_of(before, login).get(r, ""), -1) for r, lvl in access_of(after, login).items()
         )
     }
 
@@ -45,8 +44,7 @@ def lowered(before: Files, after: Files) -> set[str]:
         login
         for login in logins
         if any(
-            RANK[lvl] > RANK.get(access_of(after, login).get(r, ""), -1)
-            for r, lvl in access_of(before, login).items()
+            RANK[lvl] > RANK.get(access_of(after, login).get(r, ""), -1) for r, lvl in access_of(before, login).items()
         )
     }
 

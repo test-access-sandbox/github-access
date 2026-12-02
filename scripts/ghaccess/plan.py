@@ -54,10 +54,10 @@ def desired(
     for d in files.values():
         mode = mode_of(d)
         for name, t in d["teams"].items():
-            repos = {r: LEVEL[t["permission"]] for r in t.get("repositories") or []}
+            repos = dict.fromkeys(t.get("repositories") or [], LEVEL[t["permission"]])
             teams[name] = DesiredTeam(t.get("parent"), set(t.get("members") or []), repos, mode)
             managed |= set(repos)
-            modes.update({r: mode for r in repos})
+            modes.update(dict.fromkeys(repos, mode))
         for oc in d.get("outside_collaborators") or []:
             outside[(oc["repository"], oc["login"])] = LEVEL[oc["permission"]]
             managed.add(oc["repository"])
@@ -236,8 +236,7 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
 
     if out.held:
         out.notes.append(
-            "Additive mode: the removals listed under *Held* happen only after the product switches to "
-            "`mode: enforce`."
+            "Additive mode: the removals listed under *Held* happen only after the product switches to `mode: enforce`."
         )
     return out
 
@@ -254,9 +253,7 @@ def run_step(gh: GitHubClient, step: Step, team_ids: dict[str, int]) -> None:
         team_ids[step.creates_team] = data["id"]
 
 
-def apply(
-    gh: GitHubClient, the_plan: Plan, log: Callable[[str], None] = print
-) -> tuple[list[str], list[str]]:
+def apply(gh: GitHubClient, the_plan: Plan, log: Callable[[str], None] = print) -> tuple[list[str], list[str]]:
     """Make every change in the plan, carrying on past failures. Returns (done, failed) descriptions."""
     done: list[str] = []
     failed: list[str] = []
