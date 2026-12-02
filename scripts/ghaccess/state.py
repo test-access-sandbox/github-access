@@ -6,7 +6,8 @@ Only what the plan needs is read:
   pages only for teams with over 100 members) instead of one query per team in the org;
 - which of the repositories the files name exist, in batched GraphQL queries, instead of listing every
   repository in the org;
-- for each of those repositories: its teams, and for managed ones its direct collaborators and invitations.
+- the org's base permission (one call), for a note on the machinery's repositories;
+- for each of those repositories: its teams, its direct collaborators and its invitations.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ class OrgState:
     repos: dict[str, dict[str, str]] = field(default_factory=dict)  # repo -> {team slug: permission}
     direct: dict[str, dict[str, str]] = field(default_factory=dict)  # managed repo -> {login: role_name}
     invites: dict[str, dict[str, int]] = field(default_factory=dict)  # managed repo -> {login: invitation id}
+    base_permission: str | None = None  # the org's base permission for members, when the token may read it
 
 
 def _chunks(items: list[str], size: int) -> list[list[str]]:
@@ -101,6 +103,8 @@ def current(cfg: dict[str, Any], managed: set[str], team_slugs: list[str], gh: G
         members={m["login"].lower() for m in gh.paginate(path("orgs", org, "members"))},
         owners={m["login"].lower() for m in gh.paginate(path("orgs", org, "members") + "?role=admin")},
     )
+    org_data = gh.get(path("orgs", org), ok=(403, 404)) or {}
+    now.base_permission = org_data.get("default_repository_permission")
     now.teams = fetch_teams(gh, org, team_slugs)
     wanted = sorted(managed | {cfg["request_repo"], cfg.get("access_repo") or cfg["request_repo"]})
     now.existing_repos = existing_repos(gh, org, wanted)
@@ -108,14 +112,14 @@ def current(cfg: dict[str, Any], managed: set[str], team_slugs: list[str], gh: G
         if r not in now.existing_repos:
             continue
         now.repos[r] = {t["slug"]: t["permission"] for t in gh.paginate(path("repos", org, r, "teams"))}
-        if r in managed:
-            now.direct[r] = {
-                c["login"].lower(): c["role_name"]
-                for c in gh.paginate(path("repos", org, r, "collaborators") + "?affiliation=direct")
-            }
-            now.invites[r] = {
-                i["invitee"]["login"].lower(): i["id"]
-                for i in gh.paginate(path("repos", org, r, "invitations"))
-                if i.get("invitee")
-            }
+        # Managed repositories and the machinery's: the only direct grants are the files' outside collaborators.
+        now.direct[r] = {
+            c["login"].lower(): c["role_name"]
+            for c in gh.paginate(path("repos", org, r, "collaborators") + "?affiliation=direct")
+        }
+        now.invites[r] = {
+            i["invitee"]["login"].lower(): i["id"]
+            for i in gh.paginate(path("repos", org, r, "invitations"))
+            if i.get("invitee")
+        }
     return now

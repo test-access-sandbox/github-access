@@ -94,6 +94,7 @@ class FakeGitHub:
         self.calls: list[Call] = []
         self.fail: dict[tuple[str, str], list[int]] = {}  # (method, path) -> statuses to answer first
         self.rate_limit_headers: dict[str, str] = {}
+        self.base_permission = "read"
         self._next_id = 1000
 
     # ------------------------------------------------------------ helpers for building a state
@@ -220,6 +221,9 @@ class FakeGitHub:
         return 200, {}, {"errors": [{"message": "unknown query"}]}
 
     # ------------------------------------------------------------ REST: org, teams, members
+
+    def get_org(self, org: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        return 200, {"login": org, "default_repository_permission": self.base_permission}
 
     def get_org_members(self, org: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         who = self.owners if query.get("role") == "admin" else self.members
@@ -466,6 +470,7 @@ class Page:
 
 SEG = r"([^/]+)"
 ROUTES: list[tuple[str, str]] = [
+    (rf"/orgs/{SEG}", "get_org"),
     (rf"/orgs/{SEG}/members", "get_org_members"),
     (rf"/orgs/{SEG}/members/{SEG}", "get_org_member"),
     (rf"/orgs/{SEG}/repos", "get_org_repos"),

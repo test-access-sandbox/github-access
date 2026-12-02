@@ -134,6 +134,7 @@ def test_diff_is_pure() -> None:
             "demo-maintainers": TeamState(3, "demo", {"dan": "MEMBER"}),
             "demo-admins": TeamState(4, "demo", {"ann": "MEMBER", "bob": "MAINTAINER"}),
             "everyone": TeamState(5, None, dict.fromkeys(("ann", "bob", "dan", "cat", "x"), "MEMBER")),
+            "iam": TeamState(6, None, {}),
         },
         existing_repos={"demo-api", "demo-infra", "demo-web", "access-requests", "github-access"},
         repos={
@@ -155,17 +156,31 @@ def test_diff_is_pure() -> None:
                 "demo-maintainers": "maintain",
                 "demo-admins": "admin",
             },
-            "access-requests": {"everyone": "pull"},
+            "access-requests": {"everyone": "pull", "iam": "push"},
             "github-access": {"demo-admins": "triage", "iam": "admin"},  # iam above Write: never lowered
         },
-        direct={"demo-api": {"bob-ext": "write"}, "demo-infra": {}, "demo-web": {}},
-        invites={"demo-api": {}, "demo-infra": {}, "demo-web": {"dave-ext": 9}},
+        direct={
+            "demo-api": {"bob-ext": "write"},
+            "demo-infra": {},
+            "demo-web": {},
+            "github-access": {},
+            "access-requests": {},
+        },
+        invites={
+            "demo-api": {},
+            "demo-infra": {},
+            "demo-web": {"dave-ext": 9},
+            "github-access": {},
+            "access-requests": {},
+        },
     )
     p = diff(CFG, files_of(demo=DEMO), now)
     assert [s.description for s in p.steps] == []
     assert p.held == []
     assert p.notes == [
-        "@ghost is not a member of test-org, so is not added to `demo-developers`. Invite them to the org first."
+        "@ghost is not a member of test-org, so is not added to `demo-developers`. Invite them to the org first.",
+        "Org owners have Admin on `access-requests` whatever its teams: @bob.",
+        "Org owners have Admin on `github-access` whatever its teams: @bob.",
     ]
 
 
@@ -173,7 +188,7 @@ def test_inherited_access_and_keep_teams_are_left_alone(tmp_path: Path, monkeypa
     out = run("cli", ["plan"], make_repo(tmp_path, BOTH), drift_org(), monkeypatch).out
     assert "`demo-developers` from `demo-infra`" not in out  # Read through its parent `demo`
     assert "- `legacy-keep` keeps Read on `demo-api` (keep_teams in config.yaml)." in out
-    assert "random" not in out  # the access repository: only our grants, never removals
+    assert "- Remove `random` from `github-access` (now Write; not in any file)" in out  # enforced
 
 
 def test_large_team_is_read_in_full(tmp_path: Path, monkeypatch: Any) -> None:
@@ -232,6 +247,8 @@ def scale_org(teams: int, repos: int, members: int, products: int) -> tuple[Fake
             g.add_repo(r, teams=perms)
         g.repos["github-access"].teams[f"{name}-admins"] = "triage"
     g.repos["github-access"].teams["iam"] = "push"
+    g.repos["access-requests"].teams["iam"] = "push"
+    g.add_team("iam")
     return g, files
 
 
@@ -242,9 +259,9 @@ def test_plan_api_calls_at_scale(tmp_path: Path, monkeypatch: Any) -> None:
     assert "Nothing: GitHub already matches the files." in r.out, r.out
     graphql = [c for c in g.calls if c.path == "/graphql"]
     # members (3 pages) + owners (1) + teams (41 / 25 = 2 queries, + 2 more pages for `everyone`)
-    # + repositories (32 / 50 = 1 query) + 3 calls per managed repository (30) + 1 per special repository (2)
+    # + the org (1) + repositories (32 / 50 = 1 query) + 3 calls per managed or special repository (30 + 2)
     assert len(graphql) == 5
-    assert r.reads == 3 + 1 + 5 + 30 * 3 + 2
+    assert r.reads == 3 + 1 + 1 + 5 + 32 * 3
     assert not any(
         c.path.startswith("/orgs/test-org/repos") or c.path.startswith("/orgs/test-org/teams?") for c in g.calls
     )
@@ -324,3 +341,43 @@ def test_teams_on_main_and_new_teams_are_not_refused(tmp_path: Path, monkeypatch
     r = run("cli", ["plan", "--base", "HEAD~1"], root, drift_org(), monkeypatch)
     assert r.code == 0
     assert "- Create team `demo-new` under `demo`" in r.out
+
+
+def test_the_machinery_repositories_are_enforced(tmp_path: Path, monkeypatch: Any) -> None:
+    """Whatever the products' modes: only the backup team, the admins, everyone and keep_teams; no direct grants."""
+    g = drift_org()
+    g.repos["github-access"].direct = {"mallory": "admin"}
+    g.repos["github-access"].teams["legacy-keep"] = "push"
+    g.repos["access-requests"].invites = {"eve2": 91}
+    g.repos["access-requests"].teams["helpers"] = "maintain"
+    out = run("cli", ["plan"], make_repo(tmp_path, BOTH), g, monkeypatch).out
+    assert "- Remove the direct grant of @mallory on `github-access` (admin)\n" in out
+    assert "- Cancel the invitation of @eve2 to `access-requests`\n" in out
+    assert "- Remove `helpers` from `access-requests` (now Maintain; not in any file)\n" in out
+    assert "- `legacy-keep` keeps Write on `github-access` (keep_teams in config.yaml).\n" in out
+    assert "- Org owners have Admin on `github-access` whatever its teams: @bob, @owner1.\n" in out
+    assert "- The org's base permission gives every member read on `access-requests`.\n" in out
+    assert "Remove `iam`" not in out
+    assert "Remove `everyone`" not in out
+
+
+def test_nothing_is_removed_from_the_machinery_without_the_backup_team(tmp_path: Path, monkeypatch: Any) -> None:
+    """No lock-out: with no backup team in GitHub, the access and request repositories lose nothing."""
+    g = drift_org()
+    del g.teams["iam"]
+    g.repos["github-access"].direct = {"mallory": "admin"}
+    out = run("cli", ["plan"], make_repo(tmp_path, BOTH), g, monkeypatch).out
+    assert "mallory" not in out
+    assert "Remove `random`" not in out
+    assert (
+        "- Nothing is removed from `github-access`: the backup team `iam` does not exist, and it must keep access."
+        in out
+    )
+
+
+def test_the_backup_team_is_never_lowered_on_the_machinery(tmp_path: Path, monkeypatch: Any) -> None:
+    g = drift_org()
+    g.repos["github-access"].teams["iam"] = "admin"
+    g.repos["access-requests"].teams["iam"] = "maintain"
+    out = run("cli", ["plan"], make_repo(tmp_path, BOTH), g, monkeypatch).out
+    assert "`iam`" not in out

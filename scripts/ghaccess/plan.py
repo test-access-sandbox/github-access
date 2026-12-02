@@ -84,7 +84,7 @@ def plan(cfg: Config, files: Files, gh: GitHubClient, before: Files | None = Non
     purpose, by naming it in config.yaml `adopt_teams`.
     """
     teams_d, managed, _, _ = desired(cfg, files, [])
-    now = current(cfg, managed, list(teams_d), gh)
+    now = current(cfg, managed, [*teams_d, *([cfg["backup_team"]] if cfg.get("backup_team") else [])], gh)
     out = diff(cfg, files, now)
     if before is not None:
         declared = {t for d in before.values() for t in d.get("teams") or {}}
@@ -188,16 +188,20 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
                     )
                 )
 
-    # Team access to repositories. The request and access repositories: only our own grants, never removals.
+    # Team access to repositories. The access and request repositories are enforced whatever the modes: the
+    # backup team at Write or more, admins at their level on the access repo, everyone at Read on the request
+    # repo, keep_teams left as they are, and nothing else. Never before the backup team is there: no lock-out.
+    backup = cfg.get("backup_team")
     for r in sorted(managed | special):
         if r not in now.existing_repos:
             out.notes.append(f"Repository `{r}` does not exist in {org}.")
             continue
         want_teams = {s: t.repos[r] for s, t in teams_d.items() if r in t.repos}
         have_teams = now.repos.get(r, {})
-        backup = cfg.get("backup_team")
-        if r == cfg.get("access_repo") and backup and RANK.get(have_teams.get(backup, ""), -1) < RANK["push"]:
+        if r in special and backup and RANK.get(have_teams.get(backup, ""), -1) < RANK["push"]:
             want_teams[backup] = "push"  # the backup team merges and changes the machinery: at least Write
+        if r in special and backup and backup in have_teams:
+            want_teams.setdefault(backup, have_teams[backup])  # more than Write already: kept as it is
         for slug, lvl in sorted(want_teams.items()):
             if have_teams.get(slug) != lvl:
                 was = f" (now {WORD.get(have_teams[slug], have_teams[slug])})" if slug in have_teams else ""
@@ -209,9 +213,21 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
                         {"permission": lvl},
                     )
                 )
-        if r not in managed:
-            continue  # the request and access repositories: only our grants, nothing removed
-        additive = modes.get(r) == "additive"
+        if r in special and r not in managed:
+            if not backup or backup not in now.teams:
+                out.notes.append(
+                    f"Nothing is removed from `{r}`: the backup team `{backup}` does not exist, and it must keep "
+                    "access."
+                )
+                continue
+            if now.owners:
+                out.notes.append(
+                    f"Org owners have Admin on `{r}` whatever its teams: "
+                    f"{', '.join('@' + o for o in sorted(now.owners))}."
+                )
+            if now.base_permission and now.base_permission != "none":
+                out.notes.append(f"The org's base permission gives every member {now.base_permission} on `{r}`.")
+        additive = modes.get(r) == "additive" and r not in special
         for slug, lvl in sorted(have_teams.items()):
             if slug in want_teams:
                 continue
@@ -223,11 +239,13 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
             desc = f"Remove `{slug}` from `{r}` (now {WORD.get(lvl, lvl)}; not in any file)"
             remove(desc, Step(desc, "DELETE", path("orgs", org, "teams", slug, "repos", org, r)), additive)
 
-    # Direct grants: only the outside collaborators in the files.
-    for r in sorted(managed):
-        if r not in now.existing_repos:
+    # Direct grants: only the outside collaborators in the files. None on the machinery's repositories.
+    for r in sorted(managed | special):
+        if r not in now.existing_repos or r not in now.direct:
             continue
-        additive = modes.get(r) == "additive"
+        if r in special and r not in managed and (not backup or backup not in now.teams):
+            continue  # see the note above: nothing removed before the backup team is there
+        additive = modes.get(r) == "additive" and r not in special
         for login, role in sorted(now.direct[r].items()):
             want_level = outside.get((r, login))
             if want_level is None:
