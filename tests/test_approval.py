@@ -344,3 +344,44 @@ def test_a_persons_requested_by_line_is_ignored(tmp_path: Path, monkeypatch: Any
     r, _ = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
     assert "- Asked by @cat" in r.out
     assert "approved automatically" not in r.out
+
+
+# ------------------------------------------------------------ what the product is: the backup team decides
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "why"),
+    [
+        (
+            "    repositories: [demo-api, demo-infra, demo-web]\n    members: [ann, bob]",
+            "    repositories: [demo-api, demo-infra, demo-web, demo-new]\n    members: [ann, bob]",
+            "new repository `demo-new`",
+        ),
+        (
+            "  demo-admins:\n",
+            "  demo-qa:\n    parent: demo\n    permission: read\n    members: []\n  demo-admins:\n",
+            "new team `demo-qa`",
+        ),
+        (
+            "  demo-maintainers:\n    parent: demo\n",
+            "  demo-maintainers:\n    parent: demo-developers\n",
+            "`demo-maintainers` moves under `demo-developers`",
+        ),
+    ],
+    ids=["repository", "team", "parent"],
+)
+def test_changes_to_what_the_product_is_need_the_backup_team(
+    tmp_path: Path, monkeypatch: Any, old: str, new: str, why: str
+) -> None:
+    pull = Pull(
+        17,
+        "cat",
+        "User",
+        "Reason: x",
+        files=["teams/demo.yaml"],
+        commits=[{"author": {"login": "cat", "type": "User"}, "committer": {"login": "web-flow"}}],
+        reviews=[{"user": {"login": "ann"}, "state": "APPROVED"}],
+    )
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": edit(DEMO_NO_OUTSIDE, old, new)}, pull)
+    assert f"| `teams/demo.yaml` | backup team ({why}): @godc, @owner1 | waiting |" in r.out, r.out
+    assert g.statuses[0]["state"] == "failure"  # an admin's approval is not enough

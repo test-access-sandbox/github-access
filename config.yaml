@@ -6,3 +6,4 @@ everyone_team: everyone            # every org member, kept in sync; gives Read 
 backup_team: iam                   # approves when no product admin can, and every change outside teams/; Write on access_repo
 keep_teams: []                     # teams apply never removes from product repositories, e.g. [iam]
 admins_on_access_repo: read        # product admins' level on access_repo: read (default), triage or write
+adopt_teams: []                    # existing GitHub teams a new product file may take over; set by the backup team

@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .changes import admins, lost_admin, lowered, membership_only, raised
+from .changes import admins, lost_admin, lowered, membership_only, raised, structural
 from .github import GitHubClient, path
 from .model import RANK, Config, Files, access_of, admins_of, files_at
 from .origin import app_made, by_app, login_of, request_of
@@ -137,8 +137,11 @@ def approval(cfg: Config, files: Files, n: int, base: str, head: str, gh: GitHub
     ok, ask = has_reason, set[str]()
     for p in products if not auto else ():
         admins = set(admins_of(before[p])) if p in before else set()
+        why = structural(before[p], files[p]) if p in before and p in files else []
+        if why:
+            admins = set()  # what the product is changes, not only who is in it: the backup team decides
         eligible = (admins - conflicted) or (backup - conflicted)
-        who = "admins" if admins - conflicted else "backup team"
+        who = "admins" if admins - conflicted else "backup team" + (f" ({'; '.join(why)})" if why else "")
         got = sorted(approved & eligible)
         ok = ok and bool(got)
         ask |= set() if got else eligible

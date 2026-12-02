@@ -283,3 +283,44 @@ def test_admins_level_on_the_access_repo_is_a_setting(tmp_path: Path, monkeypatc
     r = run("cli", ["check"], root, drift_org(), monkeypatch)
     assert r.code == 1
     assert "- config.yaml: `admins_on_access_repo` must be one of read, triage, write" in r.out
+
+
+NEW_TEAM = edit(
+    DEMO, "  demo-admins:\n", "  old-team:\n    parent: demo\n    permission: read\n    members: []\n  demo-admins:\n"
+)
+
+
+def test_an_existing_team_is_not_taken_over(tmp_path: Path, monkeypatch: Any) -> None:
+    """`old-team` exists in GitHub and is in no file on main: a pull request may not adopt it quietly."""
+    root = make_repo(tmp_path, BOTH, {**BOTH, "teams/demo.yaml": NEW_TEAM.replace("old-team", "demo-old")}, True)
+    g = drift_org()
+    g.add_team("demo-old")
+    g.add_pull("github-access", Pull(7, "ann"))
+    r = run("cli", ["plan", "--base", "HEAD~1", "--comment-pr", "7"], root, g, monkeypatch)
+    assert r.code == 1
+    assert r.out.startswith(
+        "### Refused\n\n- Team `demo-old` already exists in GitHub and is in no product file on main. Taking it "
+        "over would keep its members and access. If that is intended, the `iam` team adds `demo-old` to "
+        "`adopt_teams` in config.yaml first.\n"
+    )
+    assert "### Refused" in g.comments[("github-access", 7)][0]["body"]
+    applied = run("cli", ["apply", "--base", "HEAD~1"], root, g, monkeypatch)
+    assert applied.code == 1
+    assert applied.writes == []
+
+
+def test_a_team_named_in_adopt_teams_is_taken_over(tmp_path: Path, monkeypatch: Any) -> None:
+    root = make_repo(tmp_path, BOTH, {**BOTH, "teams/demo.yaml": NEW_TEAM.replace("old-team", "demo-old")}, True)
+    (root / "config.yaml").write_text(CONFIG + "adopt_teams: [demo-old]\n")
+    g = drift_org()
+    g.add_team("demo-old")
+    r = run("cli", ["plan", "--base", "HEAD~1"], root, g, monkeypatch)
+    assert r.code == 0
+    assert "Refused" not in r.out
+
+
+def test_teams_on_main_and_new_teams_are_not_refused(tmp_path: Path, monkeypatch: Any) -> None:
+    root = make_repo(tmp_path, BOTH, {**BOTH, "teams/demo.yaml": NEW_TEAM.replace("old-team", "demo-new")}, True)
+    r = run("cli", ["plan", "--base", "HEAD~1"], root, drift_org(), monkeypatch)
+    assert r.code == 0
+    assert "- Create team `demo-new` under `demo`" in r.out

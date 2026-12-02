@@ -66,7 +66,8 @@ jobs:
           # The installation's own permissions and repositories: this reads the teams and access of every repository the files manage.
 
       - name: Preview the changes in GitHub
-        run: python scripts/access.py plan --comment-pr "$PR_NUMBER"
+        # --base HEAD: main. A new team that already exists in GitHub is refused unless adopt_teams names it.
+        run: python scripts/access.py plan --base HEAD --comment-pr "$PR_NUMBER"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

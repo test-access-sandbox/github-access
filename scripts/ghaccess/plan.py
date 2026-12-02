@@ -41,6 +41,7 @@ class Plan:
     notes: list[str] = field(default_factory=list)
     held: list[str] = field(default_factory=list)
     team_ids: dict[str, int] = field(default_factory=dict)  # existing teams; apply adds the ones it creates
+    refused: list[str] = field(default_factory=list)  # why this plan must not be applied
 
 
 def desired(
@@ -74,11 +75,27 @@ def desired(
     return teams, managed, outside, modes
 
 
-def plan(cfg: Config, files: Files, gh: GitHubClient) -> Plan:
-    """Read GitHub and work out the changes that make it match the files."""
+def plan(cfg: Config, files: Files, gh: GitHubClient, before: Files | None = None) -> Plan:
+    """Read GitHub and work out the changes that make it match the files.
+
+    With `before` (the files on main), a team that is new in the files but already exists in GitHub is refused:
+    taking it over would keep whoever is in it and whatever it reaches. The backup team adopts such a team on
+    purpose, by naming it in config.yaml `adopt_teams`.
+    """
     teams_d, managed, _, _ = desired(cfg, files, [])
     now = current(cfg, managed, list(teams_d), gh)
-    return diff(cfg, files, now)
+    out = diff(cfg, files, now)
+    if before is not None:
+        declared = {t for d in before.values() for t in d.get("teams") or {}}
+        adopt = {str(t) for t in cfg.get("adopt_teams") or []}
+        for slug in sorted(set(teams_d) - declared - {cfg["everyone_team"]} - adopt):
+            if slug in now.teams:
+                out.refused.append(
+                    f"Team `{slug}` already exists in GitHub and is in no product file on main. Taking it over "
+                    f"would keep its members and access. If that is intended, the `{cfg.get('backup_team')}` team "
+                    f"adds `{slug}` to `adopt_teams` in config.yaml first."
+                )
+    return out
 
 
 def diff(cfg: Config, files: Files, now: OrgState) -> Plan:

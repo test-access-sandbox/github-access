@@ -74,3 +74,24 @@ def membership_only(a: ProductFile, b: ProductFile) -> bool:
         return d
 
     return bool(strip(a) == strip(b))
+
+
+def repos_of(d: ProductFile) -> set[str]:
+    """Every repository a product file reaches: its teams' and its outside collaborators'."""
+    out = {str(r) for t in (d.get("teams") or {}).values() for r in (t or {}).get("repositories") or []}
+    return out | {str(oc["repository"]) for oc in d.get("outside_collaborators") or [] if oc.get("repository")}
+
+
+def structural(a: ProductFile, b: ProductFile) -> list[str]:
+    """The changes from `a` to `b` that only the backup team approves: they change what the product is, not who
+    is in it. A repository added to the product, a new team, or a team moved under another parent."""
+    out: list[str] = []
+    ta, tb = a.get("teams") or {}, b.get("teams") or {}
+    out += [f"new team `{t}`" for t in sorted(set(tb) - set(ta))]
+    out += [
+        f"`{t}` moves under `{(tb[t] or {}).get('parent')}`"
+        for t in sorted(set(ta) & set(tb))
+        if (ta[t] or {}).get("parent") != (tb[t] or {}).get("parent")
+    ]
+    out += [f"new repository `{r}`" for r in sorted(repos_of(b) - repos_of(a))]
+    return out

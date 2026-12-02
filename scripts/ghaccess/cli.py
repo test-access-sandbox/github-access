@@ -56,8 +56,10 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("check", help="the rules every file must follow (no GitHub calls)")
     pl = sub.add_parser("plan", help="what apply would change")
     pl.add_argument("--comment-pr", type=int, metavar="N", help="post the plan on pull request N")
+    pl.add_argument("--base", type=git_ref, metavar="REF", help="main's commit: refuse to take over existing teams")
     ap = sub.add_parser("apply", help="make GitHub match the files")
     ap.add_argument("--notify", type=sha, metavar="SHA", help="tell the requests merged in commit SHA")
+    ap.add_argument("--base", type=git_ref, metavar="REF", help="the commit before: refuse to take over teams")
     de = sub.add_parser("declined", help="PR N was closed unmerged: tell the requester why")
     de.add_argument("pr", type=int, metavar="N")
     av = sub.add_parser("approval", help="PR N, at commit HEAD, has an approval from someone allowed to give it")
@@ -153,13 +155,15 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
             return 1  # run by hand: report through the exit code
 
     elif args.command == "plan":
-        the_plan = plan(cfg, files, gh)
+        the_plan = plan(cfg, files, gh, files_at(root, args.base) if args.base else None)
         text = markdown(
             [s.description for s in the_plan.steps],
             the_plan.notes,
             "### What merging this changes in GitHub",
             the_plan.held,
         )
+        if the_plan.refused:
+            text = "### Refused\n\n" + "\n".join(f"- {r}" for r in the_plan.refused) + "\n\n" + text
         print(text)
         summary(text)
         if args.comment_pr is not None:
@@ -168,9 +172,16 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
                 "<sub>Compared with GitHub as it is now. Updated on every push to this pull request.</sub>"
             )
             upsert_comment(gh, cfg, args.comment_pr, PLAN_MARK, body)
+        if the_plan.refused:
+            return 1
 
     elif args.command == "apply":
-        the_plan = plan(cfg, files, gh)
+        the_plan = plan(cfg, files, gh, files_at(root, args.base) if args.base else None)
+        if the_plan.refused:
+            text = "### Not applied\n\n" + "\n".join(f"- {r}" for r in the_plan.refused)
+            print(text)
+            summary(text)
+            return 1
         done, failed = apply(gh, the_plan)
         text = markdown(done, the_plan.notes + [f"Failed: {f}" for f in failed], "### Applied", the_plan.held)
         summary(text)
