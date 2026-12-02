@@ -119,7 +119,8 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
         # The result is a commit status named independent-approval, posted with the workflow's own token so
         # branch protection can require it from GitHub Actions only. A status of the same name is replaced on
         # every run, unlike a job result, where an early failure would stay next to a later success.
-        head = gh.get(path("repos", org, repo, "pulls", args.pr))["head"]["sha"]
+        # On the head commit read at the start, the one judged: a later push starts its own run.
+        head = result.pr["head"]["sha"]
         status_token = os.environ.get("STATUS_TOKEN")
         if status_token:
             server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
