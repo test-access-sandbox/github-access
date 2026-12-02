@@ -18,7 +18,7 @@ teams:
   demo:                          # parent: read on every repository
     permission: read
     repositories: [demo-frontend, demo-api, demo-infra]
-    members: []
+    members: [edward-obeng]
 
   demo-developers:
     parent: demo
