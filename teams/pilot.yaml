@@ -1,0 +1,40 @@
+# teams/pilot.yaml
+product: pilot
+description: Sandbox product for the new product form
+
+# How apply treats this product: additive (add only) or enforce (also remove what is not declared).
+mode: additive
+
+# Repositories that developers may only read.
+infrastructure: [pilot-infra]
+
+# PEOPLE: everyone named in this file, with their work email, written once.
+people:
+  edward-obeng: asta@example.com
+
+# TEAMS: each GitHub team by its full name, what it reaches, and who is in it.
+teams:
+  pilot:                          # parent: read on every repository
+    permission: read
+    repositories: [pilot-api, pilot-infra]
+    members: []
+
+  pilot-developers:
+    parent: pilot
+    permission: write
+    repositories: [pilot-api]   # not the infrastructure repos
+    members: []
+
+  pilot-maintainers:              # 1 to 3
+    parent: pilot
+    permission: maintain
+    repositories: [pilot-api, pilot-infra]
+    members: []
+
+  pilot-admins:                   # 2 at most; they approve changes to this file
+    parent: pilot
+    permission: admin
+    repositories: [pilot-api, pilot-infra]
+    members: [edward-obeng]
+
+outside_collaborators: []   # the only direct grants: write at most, with sponsor, reason, expires
