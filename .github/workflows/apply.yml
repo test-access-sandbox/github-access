@@ -18,21 +18,31 @@ concurrency:
 jobs:
   apply:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 2   # the merge's parent: who the change was for
+          persist-credentials: false
 
-      - run: pip install --quiet pyyaml
+      - run: pip install --quiet --require-hashes -r requirements.txt
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # The installation's own permissions and repositories: this changes the org's teams and the access of every repository the files manage.
 
       - name: Apply
-        run: python scripts/access.py apply ${{ github.event_name == 'push' && format('--notify {0}', github.sha) || '' }}
+        run: |
+          if [ -n "$NOTIFY_SHA" ]; then
+            python scripts/access.py apply --notify "$NOTIFY_SHA"
+          else
+            python scripts/access.py apply
+          fi
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # After a merge: tell the requests it came from. Empty for the schedule and manual runs.
+          NOTIFY_SHA: ${{ github.event_name == 'push' && github.sha || '' }}

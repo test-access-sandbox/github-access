@@ -24,8 +24,9 @@ concurrency:
 jobs:
   approval-runner:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # main as it is now, not base.sha: GitHub doesn't move base.sha when main moves, so an older
           # pull request would be judged by old scripts and compared with an old main.
@@ -34,21 +35,30 @@ jobs:
           persist-credentials: false
 
       - name: The pull request's team files, with main's scripts
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch --quiet origin ${{ github.event.pull_request.head.sha }}
-          rm -rf teams && git checkout ${{ github.event.pull_request.head.sha }} -- teams
+          git fetch --quiet origin "$HEAD_SHA"
+          rm -rf teams && git checkout "$HEAD_SHA" -- teams
 
-      - run: pip install --quiet pyyaml
+      - run: pip install --quiet --require-hashes -r requirements.txt
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # Only this repository, and only what the check needs: read the pull request, comment on it,
+          # request reviews, and read the backup team's members. The status uses the workflow's own token.
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+          permission-issues: write
+          permission-members: read
 
       - name: Check the approval and post the independent-approval status
-        run: python scripts/access.py approval ${{ github.event.pull_request.number }} HEAD
+        run: python scripts/access.py approval "$PR_NUMBER" HEAD
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           STATUS_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

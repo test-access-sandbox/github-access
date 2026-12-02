@@ -1,4 +1,4 @@
-# On every pull request: check the rules, then post what merging it would change in GitHub.
+# On every pull request: test the scripts, check the rules, then post what merging it would change in GitHub.
 name: checks
 on:
   pull_request:
@@ -8,12 +8,36 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    # The pull request's own code, for changes to scripts/: tests, lint and types. No secrets, no App token,
+    # a read-only GITHUB_TOKEN that is not kept on disk.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - run: pip install --quiet --require-hashes -r requirements-dev.txt
+
+      - name: Lint
+        run: |
+          python -m ruff check .
+          python -m ruff format --check .
+
+      - name: Types
+        run: python -m mypy
+
+      - name: Tests
+        run: python -m pytest
+
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # main's scripts with the pull request's team files: a pull request can't change the code that checks it
       # or run its own code with the App's token.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # main as it is now, not base.sha: GitHub doesn't move base.sha when main moves, so an older
           # pull request would be judged by old scripts and compared with an old main.
@@ -22,23 +46,27 @@ jobs:
           persist-credentials: false
 
       - name: The pull request's team files, with main's scripts
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch --quiet origin ${{ github.event.pull_request.head.sha }}
-          rm -rf teams && git checkout ${{ github.event.pull_request.head.sha }} -- teams
+          git fetch --quiet origin "$HEAD_SHA"
+          rm -rf teams && git checkout "$HEAD_SHA" -- teams
 
-      - run: pip install --quiet pyyaml
+      - run: pip install --quiet --require-hashes -r requirements.txt
 
       - name: Check the rules
         run: python scripts/access.py check
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # The installation's own permissions and repositories: this reads the teams and access of every repository the files manage.
 
       - name: Preview the changes in GitHub
-        run: python scripts/access.py plan --comment-pr ${{ github.event.pull_request.number }}
+        run: python scripts/access.py plan --comment-pr "$PR_NUMBER"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

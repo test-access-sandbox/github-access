@@ -12,21 +12,28 @@ jobs:
   declined:
     if: github.event.pull_request.merged == false
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
+          persist-credentials: false
 
-      - run: pip install --quiet pyyaml
+      - run: pip install --quiet --require-hashes -r requirements.txt
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # Only what this needs: read the pull request here, and comment on and close the request.
+          repositories: ${{ github.event.repository.name }},${{ vars.REQUEST_REPO || 'access-requests' }}
+          permission-pull-requests: read
+          permission-issues: write
 
       - name: Tell the requester
-        run: python scripts/access.py declined ${{ github.event.pull_request.number }}
+        run: python scripts/access.py declined "$PR_NUMBER"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
