@@ -1,7 +1,7 @@
 # A request's pull request was closed without merging: tell the requester why, and close the request.
 name: declined
 on:
-  pull_request:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] main's code only; nothing from the PR is checked out
     types: [closed]
     branches: [main]
 
@@ -10,10 +10,13 @@ permissions:
 
 jobs:
   declined:
-    if: github.event.pull_request.merged == false
+    if: >-
+      github.event.pull_request.merged == false
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
-    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    # The App's private key is a secret of this environment only, which allows `main` and nothing else. This
+    # job runs from main (pull_request_target), so a workflow changed in a pull request or pushed to a branch
+    # can never reach the key.
     environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 10
     steps:

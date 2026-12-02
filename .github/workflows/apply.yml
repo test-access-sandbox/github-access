@@ -18,8 +18,7 @@ concurrency:
 jobs:
   apply:
     runs-on: ubuntu-latest
-    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
-    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    # The App's private key is a secret of this environment only, which allows `main` and nothing else.
     environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 30
     steps:

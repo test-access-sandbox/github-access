@@ -1,45 +1,26 @@
-# On every pull request: test the scripts, check the rules, then post what merging it would change in GitHub.
+# On every pull request: check the rules on its team files, then post what merging it would change in GitHub.
+# `pull_request_target`: the workflow and the scripts are main's, never the pull request's (see README,
+# "Settings in GitHub"). The pull request's own code is tested by tests.yml, without secrets.
 name: checks
 on:
-  pull_request:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] main's code only; the PR gives teams/ YAML data
+    types: [opened, synchronize, reopened]
     branches: [main]
 
 permissions:
   contents: read
 
 jobs:
-  tests:
-    # The pull request's own code, for changes to scripts/: tests, lint and types. No secrets, no App token,
-    # a read-only GITHUB_TOKEN that is not kept on disk.
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      - run: pip install --quiet --require-hashes -r requirements-dev.txt
-
-      - name: Lint
-        run: |
-          python -m ruff check .
-          python -m ruff format --check .
-
-      - name: Types
-        run: python -m mypy
-
-      - name: Tests
-        run: python -m pytest
-
   checks:
+    # Pull requests from forks never pass: no secrets for them.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
-    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    # The App's private key is a secret of this environment only, which allows `main` and nothing else. This
+    # job runs from main (pull_request_target), so a workflow changed in a pull request or pushed to a branch
+    # can never reach the key.
     environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 15
     steps:
-      # main's scripts with the pull request's team files: a pull request can't change the code that checks it
-      # or run its own code with the App's token.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # main as it is now, not base.sha: GitHub doesn't move base.sha when main moves, so an older
@@ -48,18 +29,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - run: pip install --quiet --require-hashes -r requirements.txt
+
+      # Only the pull request's teams/ (YAML data, read with safe_load; symbolic links refused), on top of main.
+      # Nothing from the pull request runs. The fetch authenticates once, with this run's read-only token, and
+      # keeps nothing on disk.
       - name: The pull request's team files, with main's scripts
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TOKEN: ${{ github.token }}
         run: |
-          git fetch --quiet origin "$HEAD_SHA"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $HEAD_SHA"; exit 1; }
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch --quiet origin "$HEAD_SHA"
           rm -rf teams && git checkout "$HEAD_SHA" -- teams
-
-      - run: pip install --quiet --require-hashes -r requirements.txt
 
       - name: Check the rules
         run: python scripts/access.py check
-
       - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:

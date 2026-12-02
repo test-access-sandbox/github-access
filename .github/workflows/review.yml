@@ -1,0 +1,18 @@
+# A review was submitted or dismissed. pull_request_review has no `_target` form, so this run, from the
+# pull request's side, holds nothing: no secrets, no permissions. When it completes, independent-approval runs
+# from main (workflow_run) and judges the pull request again through the API.
+name: review
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Review on pull request ${PR_NUMBER}; independent-approval judges it next."
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}

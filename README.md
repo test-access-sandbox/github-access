@@ -15,7 +15,7 @@ on the next run.
    cover, with a `Reason:` line in the description.
 2. The access App edits the product's file on a branch `request-<N>` (its commits are made through the API,
    so GitHub verifies them) and opens a pull request here.
-3. `checks` runs the rules and comments what merging would change in GitHub.
+3. `checks` runs the rules (main's scripts on the pull request's `teams/`) and comments what merging would change in GitHub.
 4. `independent-approval` works out who may approve and asks them: **the product's admins** (`<product>-admins`,
    as the file is on main), never the person who asked, anyone who pushed to the pull request, or anyone whose
    access goes up. When no admin is left, the backup team approves. The backup team also approves changes
@@ -30,8 +30,10 @@ Closing a pull request with a comment declines it: the requester sees the latest
 of the backup team.
 
 Who asked is never read from text anyone can edit. For the App's pull requests it is the author of request
-issue `<N>` (from the branch name), read through the API, and only while every commit on the branch is the
-App's own; a commit by anyone else makes it that person's pull request, judged as such. Logins are compared in
+issue `<N>` (from the branch name), read through the API, once the App's own comment on that issue names the
+pull request (a branch renamed to another number has none), and only while every commit on the branch is the
+App's own. After a commit by anyone else, who pushed is unknown: nothing is approved automatically, and the
+approval must come from someone who neither asked nor gains access. Logins are compared in
 lower case everywhere, and only reviews of the commit being judged count.
 
 ## Modes
@@ -112,26 +114,31 @@ The workflows need:
   `access-requests`;
 - an environment, `access-bot` (or the name in the variable `APP_ENVIRONMENT`), holding the secret
   `APP_PRIVATE_KEY`. Not a repository secret: in the environment, only the runs it allows can read it.
-  Allow the branch `main` (apply) and the ref pattern `refs/pull/*/merge` (checks, approval and declined run
-  on pull requests, and that is their ref). Nothing else. No required reviewers, or every run waits for one.
+  Allow the branch `main` only. No required reviewers, or every run waits for one.
 
-  The trade-off: a pull request's workflow comes from its own branch, so whoever can push a branch here can
-  change `checks` or `approval` in a pull request and reach the key. That is why only the backup team and the
-  App may write to this repository (product admins get Triage: config.yaml `admins_on_access_repo`), and why the
-  App has no Workflows permission, so it can't change workflows. The environment stops a branch push from
-  using the key outside a pull request. Moving those jobs to `pull_request_target` would let the environment
-  allow `main` only, at the cost of a trigger that needs great care; not done here. Each run in an environment
-  also shows as a deployment on the pull request.
+  Every job that uses the key runs from main: `apply` on push and schedule, and `checks`, `independent-approval`
+  and `declined` on `pull_request_target` (and `workflow_run`, after a review). Their workflow and scripts are
+  main's, so a pull request or a pushed branch can't change them or reach the key. From the pull request they
+  take only `teams/`, which is YAML data, read with `safe_load`, symbolic links refused; nothing from it runs.
+  Pull requests from forks are skipped. A review (`pull_request_review`, which has no `_target` form) starts
+  `review`, which holds no secret and no permission; `independent-approval` then runs from main and judges the
+  pull request again through the API. The pull request's own code is tested by `tests`, a plain `pull_request`
+  run with no secrets.
 - the access App installed with: Members read and write (teams), Administration read and write (repository
-  teams and collaborators), Contents read, Pull requests and Issues read and write, Commit statuses read and
-  write. Each workflow asks for less when it can (the `permission-*` lines).
-- branch protection on `main`: require the status checks `checks` (from GitHub Actions) and
-  `independent-approval` **from the access App** (its app ID, not GitHub Actions' 15368), so a workflow's
-  `GITHUB_TOKEN` can't post a passing status; no required approval count (independent-approval decides; it
-  reads reviews through the API, so reviewers need only Read); code owner review on; no bypass but the backup
-  team.
+  teams and collaborators), Contents read and write (the bot's commits on `request-*` branches, and the tag
+  `access-applied`), Pull requests and Issues read and write, Commit statuses read and write, and no Workflows
+  permission. These permissions are the App's, so they hold on every repository it is installed on; each
+  workflow asks for less when it can (the `repositories` and `permission-*` lines).
+- branch protection (or a ruleset) on `main`: require the status checks `checks` and `tests` (from GitHub
+  Actions) and `independent-approval` **from the access App** (its app ID, not GitHub Actions' 15368), so a
+  workflow's `GITHUB_TOKEN` can't post a passing status; **require branches to be up to date before merging**,
+  so the checks and the approval judged the pull request against main as it is; no required approval count
+  (independent-approval decides; it reads reviews through the API, so reviewers need only Read); code owner
+  review on; no bypass but the backup team.
+- a ruleset on this repository so that only the access App may create, update or delete branches matching
+  `request-*`: the request number is the branch name, and a person must not make one.
 - before the first `apply`: list the existing teams the files take over in `adopt_teams`, or create the tag
-  `access-applied` on the commit that describes them. Protect `refs/tags/access-applied` with a ruleset so that
+  `access-applied` on the commit that describes them. Protect the tag `access-applied` with a ruleset so that
   only the access App may create, move or delete it.
 - team access to this repository, which `apply` keeps: the backup team Write (or more), product admins Triage (review, and decline by closing).
 

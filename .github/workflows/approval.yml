@@ -3,48 +3,72 @@
 # App only.
 # The product's admins approve, never the person who asked, anyone who pushed, or anyone whose access goes
 # up; the iam team when no admin is left, and for anything outside teams/.
-# The script runs from main, not from the pull request, so a pull request can't change the check that judges it.
+# The workflow and the script run from main (pull_request_target, workflow_run), not from the pull request,
+# so a pull request can't change the check that judges it. A review starts review.yml, which holds nothing;
+# when it completes, this runs (workflow_run). A spurious trigger is harmless: every run judges the pull request
+# afresh through the API, and posts nothing when its head has moved on.
 # Why a status and not this job's result: a review starts a separate run, and GitHub keeps an earlier failed
 # job next to a later passing one. A status of the same name is replaced each time.
 name: independent-approval
 on:
-  pull_request:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] main's code only; the PR gives teams/ YAML data
     types: [opened, synchronize, reopened, edited]
     branches: [main]
-  pull_request_review:
-    types: [submitted, dismissed]
+  workflow_run:  # zizmor: ignore[dangerous-triggers] main's code only; judges the PR through the API
+    workflows: [review]
+    types: [completed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: approval-${{ github.event.pull_request.number }}
+  group: approval-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
   cancel-in-progress: true
 
 jobs:
   approval-runner:
+    # Pull requests from forks never pass: no secrets for them. After a review: only a review of a pull request
+    # in this repository.
+    if: >-
+      (github.event_name == 'pull_request_target'
+        && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request_review'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && github.event.workflow_run.pull_requests[0].number)
     runs-on: ubuntu-latest
-    # The App's private key is a secret of this environment only. It allows main (apply) and pull request
-    # runs (refs/pull/*/merge) and nothing else, so a workflow on any other branch can't use the key.
+    # The App's private key is a secret of this environment only, which allows `main` and nothing else. This
+    # job runs from main (pull_request_target), so a workflow changed in a pull request or pushed to a branch
+    # can never reach the key.
     environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
     timeout-minutes: 10
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+      # The commit this event is about: judged, and the status goes on it. If the pull request has moved on,
+      # this run posts nothing; the run for the newer push decides.
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # main as it is now, not base.sha: GitHub doesn't move base.sha when main moves, so an older
           # pull request would be judged by old scripts and compared with an old main.
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
+      - run: pip install --quiet --require-hashes -r requirements.txt
+
+      # Only the pull request's teams/ (YAML data, read with safe_load; symbolic links refused), on top of main.
+      # Nothing from the pull request runs. The fetch authenticates once, with this run's read-only token, and
+      # keeps nothing on disk.
       - name: The pull request's team files, with main's scripts
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TOKEN: ${{ github.token }}
         run: |
-          git fetch --quiet origin "$HEAD_SHA"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $HEAD_SHA"; exit 1; }
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch --quiet origin "$HEAD_SHA"
           rm -rf teams && git checkout "$HEAD_SHA" -- teams
-
-      - run: pip install --quiet --require-hashes -r requirements.txt
 
       - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
@@ -66,7 +90,3 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          # The commit this event is about: judged, and the status goes on it. If the pull request has moved
-          # on, this run posts nothing; the run for the newer push decides.
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
