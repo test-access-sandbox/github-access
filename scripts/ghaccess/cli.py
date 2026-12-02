@@ -186,14 +186,35 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
 
     elif args.command == "apply":
         # Compared with the commit last applied in full (a tag apply moves), whatever started this run: a team
-        # someone made by hand after the pull request's checks is still not taken over. No tag yet: nothing was
-        # applied, so every existing team is new unless adopt_teams names it.
-        last = marker.read(gh, cfg)
-        before = files_at(root, last) if last else {}
-        the_plan = plan(cfg, files, gh, before, where="applied before")
+        # someone made by hand after the pull request's checks is still not taken over. The teams apply created
+        # or took over are recorded on their own tag, at once, so a refused or failed run never makes the next
+        # one take its own teams for hand-made ones. No tags yet: every existing team is refused unless
+        # adopt_teams names it.
+        try:
+            last = marker.read(gh, cfg)
+            record = marker.Managed(gh, cfg)
+            before = files_at(root, last) if last else {}
+        except subprocess.CalledProcessError:
+            print(f"ERROR: the tag `{marker.tag(cfg)}` points at {last}, which is not in this checkout of main.")
+            return 1
+        except marker.MarkerError as err:
+            print(f"ERROR: {err}")
+            return 1
+        the_plan = plan(cfg, files, gh, before, where="applied before", taken=record.teams)
         for r in the_plan.refused:
             print(f"REFUSED: {r}")
-        applied = apply(gh, without(the_plan, the_plan.refused_products, files))
+        applied = apply(
+            gh, without(the_plan, the_plan.refused_products, files), created=lambda slug: record.add({slug})
+        )
+        # Every team of a product that was not refused is apply's now, created or taken over.
+        product_of = {str(t).lower(): str(d.get("product")) for d in files.values() for t in d.get("teams") or {}}
+        record.add(
+            {
+                t
+                for t, p in product_of.items()
+                if p not in the_plan.refused_products and (t in the_plan.team_ids or t in record.teams)
+            }
+        )
         notes = the_plan.notes + [f"Failed: {f}" for f in applied.failed]
         notes += [f"Not applied: {r}" for r in the_plan.refused]
         summary(markdown(applied.done, notes, "### Applied", the_plan.held))

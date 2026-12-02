@@ -41,6 +41,7 @@ class OrgState:
     direct: dict[str, dict[str, str]] = field(default_factory=dict)  # managed repo -> {login: role_name}
     invites: dict[str, dict[str, int]] = field(default_factory=dict)  # managed repo -> {login: invitation id}
     base_permission: str | None = None  # the org's base permission for members, when the token may read it
+    parents: dict[str, str | None] = field(default_factory=dict)  # any team listed on a repository -> its parent
 
 
 def _chunks(items: list[str], size: int) -> list[list[str]]:
@@ -111,7 +112,9 @@ def current(cfg: dict[str, Any], managed: set[str], team_slugs: list[str], gh: G
     for r in wanted:
         if r not in now.existing_repos:
             continue
-        now.repos[r] = {t["slug"]: t["permission"] for t in gh.paginate(path("repos", org, r, "teams"))}
+        listed = gh.paginate(path("repos", org, r, "teams"))
+        now.repos[r] = {t["slug"]: t["permission"] for t in listed}
+        now.parents.update({t["slug"]: (t.get("parent") or {}).get("slug") for t in listed})
         # Managed repositories and the machinery's: the only direct grants are the files' outside collaborators.
         now.direct[r] = {
             c["login"].lower(): c["role_name"]

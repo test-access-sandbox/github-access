@@ -34,6 +34,7 @@ class Step:
     body: dict[str, Any] | None = None
     parent_team: str | None = None  # set body["parent_team_id"] to this team's id when applied
     creates_team: str | None = None  # remember the new team's id, for its child teams
+    needs: str | None = None  # the description of a step that must have worked first, or this one is skipped
 
 
 @dataclass(frozen=True)
@@ -87,13 +88,21 @@ def desired(
     return teams, managed, outside, modes
 
 
-def plan(cfg: Config, files: Files, gh: GitHubClient, before: Files | None = None, where: str = "on main") -> Plan:
+def plan(
+    cfg: Config,
+    files: Files,
+    gh: GitHubClient,
+    before: Files | None = None,
+    where: str = "on main",
+    taken: set[str] | frozenset[str] = frozenset(),
+) -> Plan:
     """Read GitHub and work out the changes that make it match the files.
 
     With `before` (the files on main, or as last applied), a team that is new in the files but already exists in
     GitHub is refused: taking it over would keep whoever is in it and whatever it reaches. The backup team
     adopts such a team on purpose, by naming it in config.yaml `adopt_teams`. A refusal concerns the product
-    that declares the team: `refused_products`.
+    that declares the team: `refused_products`. `taken` are the teams apply already created or took over (its
+    record, see marker.py): never refused, whatever `before` is.
     """
     teams_d, managed, _, _ = desired(cfg, files, [])
     now = current(cfg, managed, [*teams_d, *([cfg["backup_team"]] if cfg.get("backup_team") else [])], gh)
@@ -102,7 +111,7 @@ def plan(cfg: Config, files: Files, gh: GitHubClient, before: Files | None = Non
         declared = {t for d in before.values() for t in d.get("teams") or {}}
         adopt = {str(t) for t in cfg.get("adopt_teams") or []}
         product_of = {t: str(d.get("product")) for d in files.values() for t in d.get("teams") or {}}
-        for slug in sorted(set(teams_d) - declared - {cfg["everyone_team"]} - adopt):
+        for slug in sorted(set(teams_d) - declared - set(taken) - {cfg["everyone_team"]} - adopt):
             if slug in now.teams:
                 out.refused.append(
                     f"Team `{slug}` already exists in GitHub and is in no product file {where}. Taking it over "
@@ -135,6 +144,19 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
             chain.append(cur)
             cur = teams_d[cur].parent if cur in teams_d else None
         return chain
+
+    def inherited(slug: str, lvl: str, listed: dict[str, str]) -> bool:
+        """`slug` is listed on a repository at no more than a team above it in GitHub is listed at. A child team
+        has its parent's access: whether GitHub lists it with that access or it was given the same directly,
+        removing it changes nothing while the parent keeps it; when the parent goes, the next run sees it alone."""
+        seen: list[str] = []
+        cur = now.parents.get(slug) or (now.teams[slug].parent if slug in now.teams else None)
+        while cur and cur not in seen and len(seen) <= MAX_DEPTH:
+            if RANK.get(listed.get(cur, ""), -1) >= RANK.get(lvl, 99):
+                return True
+            seen.append(cur)
+            cur = now.parents.get(cur) or (now.teams[cur].parent if cur in now.teams else None)
+        return False
 
     # Teams, parents first.
     order = sorted(teams_d, key=lambda s: (len(ancestors(s)), s))
@@ -206,6 +228,8 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
     # backup team at Write or more, admins at their level on the access repo, everyone at Read on the request
     # repo, keep_teams left as they are, and nothing else. Never before the backup team is there: no lock-out.
     backup = cfg.get("backup_team")
+    guard: dict[str, str] = {}  # repo -> the step that gives the backup team access there
+    unguarded: set[str] = set()  # the machinery's repositories where nothing is removed
     for r in sorted(managed | special):
         if r not in now.existing_repos:
             out.notes.append(f"Repository `{r}` does not exist in {org}.")
@@ -228,12 +252,15 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
                         {"permission": lvl},
                     )
                 )
+                if slug == backup and r in special:
+                    guard[r] = out.steps[-1].description  # removals here only once the backup team has access
         if r in special and r not in managed:
-            if not backup or backup not in now.teams:
+            if not backup or backup not in now.teams or not now.teams[backup].members:
                 out.notes.append(
-                    f"Nothing is removed from `{r}`: the backup team `{backup}` does not exist, and it must keep "
-                    "access."
+                    f"Nothing is removed from `{r}`: the backup team `{backup}` does not exist or has nobody in "
+                    "it, and it must keep access."
                 )
+                unguarded.add(r)
                 continue
             if now.owners:
                 out.notes.append(
@@ -248,24 +275,28 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
                 continue
             if slug in teams_d and any(a in want_teams for a in ancestors(slug)):
                 continue  # access inherited from a parent team, which is declared
+            if inherited(slug, lvl, have_teams):
+                continue  # a child team listed with its parent's access: removing it would change nothing
             if slug in keep:
                 out.notes.append(f"`{slug}` keeps {WORD.get(lvl, lvl)} on `{r}` (keep_teams in config.yaml).")
                 continue
             desc = f"Remove `{slug}` from `{r}` (now {WORD.get(lvl, lvl)}; not in any file)"
-            remove(desc, Step(desc, "DELETE", path("orgs", org, "teams", slug, "repos", org, r)), additive)
+            step = Step(desc, "DELETE", path("orgs", org, "teams", slug, "repos", org, r), needs=guard.get(r))
+            remove(desc, step, additive)
 
     # Direct grants: only the outside collaborators in the files. None on the machinery's repositories.
     for r in sorted(managed | special):
         if r not in now.existing_repos or r not in now.direct:
             continue
-        if r in special and r not in managed and (not backup or backup not in now.teams):
+        if r in unguarded:
             continue  # see the note above: nothing removed before the backup team is there
         additive = modes.get(r) == "additive" and r not in special
         for login, role in sorted(now.direct[r].items()):
             want_level = outside.get((r, login))
             if want_level is None:
                 desc = f"Remove the direct grant of @{login} on `{r}` ({role})"
-                remove(desc, Step(desc, "DELETE", path("repos", org, r, "collaborators", login)), additive)
+                step = Step(desc, "DELETE", path("repos", org, r, "collaborators", login), needs=guard.get(r))
+                remove(desc, step, additive)
             elif role != {"pull": "read", "push": "write"}.get(want_level, want_level):
                 out.steps.append(
                     Step(
@@ -278,7 +309,8 @@ def diff(cfg: Config, files: Files, now: OrgState) -> Plan:
         for login, inv in sorted(now.invites[r].items()):
             if (r, login) not in outside:
                 desc = f"Cancel the invitation of @{login} to `{r}`"
-                remove(desc, Step(desc, "DELETE", path("repos", org, r, "invitations", inv)), additive)
+                step = Step(desc, "DELETE", path("repos", org, r, "invitations", inv), needs=guard.get(r))
+                remove(desc, step, additive)
         for (rr, login), lvl in sorted(outside.items()):
             if rr == r and login not in now.direct[r] and login not in now.invites[r]:
                 out.steps.append(
@@ -332,15 +364,30 @@ class Applied:
     failed_steps: list[Step]
 
 
-def apply(gh: GitHubClient, the_plan: Plan, log: Callable[[str], None] = print) -> Applied:
-    """Make every change in the plan, carrying on past failures."""
+def apply(
+    gh: GitHubClient,
+    the_plan: Plan,
+    log: Callable[[str], None] = print,
+    created: Callable[[str], None] | None = None,
+) -> Applied:
+    """Make every change in the plan, carrying on past failures. A step whose `needs` did not work is skipped,
+    as a failure. `created` is told each team this run creates, as soon as it exists."""
     out = Applied([], [], [])
     team_ids = dict(the_plan.team_ids)
+    worked: set[str] = set()
     for step in the_plan.steps:
+        if step.needs is not None and step.needs not in worked:
+            out.failed.append(f"{step.description}: skipped, as `{step.needs}` did not work")
+            out.failed_steps.append(step)
+            log(f"SKIPPED: {step.description}: `{step.needs}` did not work")
+            continue
         try:
             run_step(gh, step, team_ids)
+            worked.add(step.description)
             out.done.append(step.description)
             log(f"done: {step.description}")
+            if step.creates_team and created:
+                created(step.creates_team)
         except GitHubError as err:
             out.failed.append(f"{step.description}: {err}")
             out.failed_steps.append(step)

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from ghaccess.github import GitHubClient
@@ -134,7 +135,7 @@ def test_diff_is_pure() -> None:
             "demo-maintainers": TeamState(3, "demo", {"dan": "MEMBER"}),
             "demo-admins": TeamState(4, "demo", {"ann": "MEMBER", "bob": "MAINTAINER"}),
             "everyone": TeamState(5, None, dict.fromkeys(("ann", "bob", "dan", "cat", "x"), "MEMBER")),
-            "iam": TeamState(6, None, {}),
+            "iam": TeamState(6, None, {"godc": "MEMBER"}),
         },
         existing_repos={"demo-api", "demo-infra", "demo-web", "access-requests", "github-access"},
         repos={
@@ -376,10 +377,12 @@ def test_the_tag_is_written_with_its_own_token(tmp_path: Path, monkeypatch: Any)
     root = make_repo(tmp_path, BOTH, {**BOTH, "teams/pilot.yaml": join(PILOT, "    members: [eve]", "kofi")}, True)
     r = run("cli", ["apply"], root, g, monkeypatch, env={"APPLIED_TOKEN": "tag-token"})
     assert r.code == 0
-    assert [w for w in r.writes if "/git/" in w] == [
+    tagged = [w for w in r.writes if "/git/" in w]
+    assert tagged[-1] == (
         f'PATCH /repos/test-org/github-access/git/refs/tags/access-applied {{"force": true, "sha": '
         f'"{git(root, "rev-parse", "HEAD")}"}} [tag-token]'
-    ]
+    )
+    assert all(w.endswith("[tag-token]") for w in tagged)  # the managed-teams record too
 
 
 def test_a_team_named_in_adopt_teams_is_taken_over(tmp_path: Path, monkeypatch: Any) -> None:
@@ -426,9 +429,29 @@ def test_nothing_is_removed_from_the_machinery_without_the_backup_team(tmp_path:
     assert "mallory" not in out
     assert "Remove `random`" not in out
     assert (
-        "- Nothing is removed from `github-access`: the backup team `iam` does not exist, and it must keep access."
-        in out
+        "- Nothing is removed from `github-access`: the backup team `iam` does not exist or has nobody in it, and "
+        "it must keep access." in out
     )
+
+
+def test_nothing_is_removed_from_the_machinery_while_the_backup_team_is_empty(tmp_path: Path, monkeypatch: Any) -> None:
+    g = drift_org()
+    g.teams["iam"].members.clear()
+    g.repos["github-access"].direct = {"mallory": "admin"}
+    out = run("cli", ["plan"], make_repo(tmp_path, BOTH), g, monkeypatch).out
+    assert "mallory" not in out
+    assert "Remove `random`" not in out
+    assert "the backup team `iam` does not exist or has nobody in it" in out
+
+
+def test_no_removal_on_the_machinery_when_the_backup_teams_grant_fails(tmp_path: Path, monkeypatch: Any) -> None:
+    g = drift_org()
+    g.fail[("PUT", "/orgs/test-org/teams/iam/repos/test-org/github-access")] = [422]
+    r = run("cli", ["apply"], make_repo(tmp_path, BOTH), g, monkeypatch)
+    assert r.code == 1
+    assert "SKIPPED: Remove `random` from `github-access`" in r.out
+    assert not [w for w in r.writes if "/teams/random/repos/test-org/github-access" in w]
+    assert g.repos["github-access"].teams["random"] == "push"
 
 
 def test_the_backup_team_is_never_lowered_on_the_machinery(tmp_path: Path, monkeypatch: Any) -> None:
@@ -437,3 +460,90 @@ def test_the_backup_team_is_never_lowered_on_the_machinery(tmp_path: Path, monke
     g.repos["access-requests"].teams["iam"] = "maintain"
     out = run("cli", ["plan"], make_repo(tmp_path, BOTH), g, monkeypatch).out
     assert "`iam`" not in out
+
+
+NEW_DEMO = edit(
+    DEMO, "  demo-admins:\n", "  demo-old:\n    parent: demo\n    permission: read\n    members: []\n  demo-admins:\n"
+)
+NEW_PILOT = (
+    PILOT + "  pilot-x:\n    parent: pilot\n    permission: read\n    repositories: [pilot-api]\n    members: [eve]\n"
+)
+
+
+def test_a_refused_run_does_not_hold_back_the_next(tmp_path: Path, monkeypatch: Any) -> None:
+    """demo's `demo-old` is refused (made by hand), so the tag stays. pilot-x, created by that run, is recorded
+    at once: the next run does not take it for a hand-made team, and pilot is not frozen by demo."""
+    root = make_repo(tmp_path, BOTH, {"teams/demo.yaml": NEW_DEMO, "teams/pilot.yaml": NEW_PILOT}, True)
+    g = drift_org()
+    g.tags["access-applied"] = git(root, "rev-parse", "HEAD~1")
+    g.add_team("demo-old")
+    first = run("cli", ["apply"], root, g, monkeypatch)
+    assert first.code == 1
+    assert "done: Create team `pilot-x` under `pilot`" in first.out
+    assert "pilot-x" in g.managed()
+    assert "demo-old" not in g.managed()
+    assert g.tags["access-applied"] == git(root, "rev-parse", "HEAD~1")
+    (root / "teams" / "pilot.yaml").write_text(NEW_PILOT.removesuffix("members: [eve]\n") + "members: [eve, ann]\n")
+    git(root, "commit", "-qam", "pilot-x grows")
+    second = run("cli", ["apply"], root, g, monkeypatch)
+    assert "done: Add @ann to `pilot-x`" in second.out
+    refused = [line for line in second.out.splitlines() if line.startswith("REFUSED")]
+    assert len(refused) == 1
+    assert "`demo-old`" in refused[0]
+    assert not any("pilot" in line for line in refused)
+
+
+def test_a_failed_run_records_the_teams_it_created(tmp_path: Path, monkeypatch: Any) -> None:
+    root = make_repo(tmp_path, BOTH, {**BOTH, "teams/pilot.yaml": NEW_PILOT}, True)
+    g = drift_org()
+    g.tags["access-applied"] = git(root, "rev-parse", "HEAD~1")
+    g.fail[("PUT", "/orgs/test-org/teams/pilot-x/memberships/eve")] = [422]
+    assert run("cli", ["apply"], root, g, monkeypatch).code == 1
+    assert "pilot-x" in g.managed()
+    again = run("cli", ["apply"], root, g, monkeypatch)
+    assert again.code == 0, again.out
+    assert "REFUSED" not in again.out
+
+
+def test_an_annotated_tag_is_peeled(tmp_path: Path, monkeypatch: Any) -> None:
+    root = make_repo(tmp_path, BOTH, {**BOTH, "teams/pilot.yaml": NEW_PILOT}, True)
+    g = drift_org()
+    g.bootstrapped = False
+    g.git_objects["f" * 40] = {"sha": "f" * 40, "object": {"type": "commit", "sha": git(root, "rev-parse", "HEAD~1")}}
+    g.tag_objects["access-applied"] = "f" * 40
+    (root / "config.yaml").write_text(CONFIG + "adopt_teams: [demo, demo-developers, demo-admins, pilot]\n")
+    git(root, "commit", "-qam", "adopt")
+    r = run("cli", ["apply"], root, g, monkeypatch)
+    assert "REFUSED" not in r.out
+    assert "done: Create team `pilot-x` under `pilot`" in r.out
+
+
+@pytest.mark.parametrize("problem", ["not a commit", "not in the checkout"])
+def test_a_bad_tag_stops_apply_with_a_clear_error(tmp_path: Path, monkeypatch: Any, problem: str) -> None:
+    root = make_repo(tmp_path, BOTH)
+    g = drift_org()
+    g.bootstrapped = False
+    if problem == "not a commit":
+        g.git_objects["f" * 40] = {"sha": "f" * 40, "object": {"type": "tree", "sha": "e" * 40}}
+        g.tag_objects["access-applied"] = "f" * 40
+        want = "ERROR: The tag `access-applied` must point at a commit, not at tree."
+    else:
+        g.tags["access-applied"] = "e" * 40
+        want = f"ERROR: the tag `access-applied` points at {'e' * 40}, which is not in this checkout of main."
+    r = run("cli", ["apply"], root, g, monkeypatch)
+    assert r.code == 1
+    assert r.out.strip() == want
+    assert r.writes == []
+
+
+@pytest.mark.parametrize(("level", "removed"), [("pull", False), ("push", True)])
+def test_a_child_team_listed_with_its_parents_access_is_left_alone(
+    tmp_path: Path, monkeypatch: Any, level: str, removed: bool
+) -> None:
+    """GitHub may list a child team on a repository with the access it inherits from its parent. Removing that
+    would change nothing; a child team with more than its parent gives is removed."""
+    g = drift_org()
+    g.add_team("demo-child", "demo")
+    g.repos["demo-infra"].teams["demo-child"] = level
+    out = run("cli", ["plan"], make_repo(tmp_path, BOTH), g, monkeypatch).out
+    assert ("Remove `demo-child` from `demo-infra`" in out) is removed

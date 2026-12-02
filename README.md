@@ -71,8 +71,11 @@ Outside collaborators get a new invitation.
 - A team that is new to the files but already exists in GitHub is refused unless config.yaml `adopt_teams`
   names it: the backup team adopts an existing team on purpose, with its members and access. `checks` compares
   with main; `apply` compares with the commit it last applied in full, the tag `access-applied` (config.yaml
-  `applied_tag`), whatever started the run. A refusal holds back that product's changes only, and the tag
-  moves only after a run with no failure and no refusal. With no tag yet (the first run), every team that
+  `applied_tag`), whatever started the run, and with its record of the teams it created or took over (the tag
+  `access-managed`, config.yaml `managed_tag`, a commit holding `managed.json`, written as soon as a team is
+  created). A refusal holds back that product's changes only, and the tag `access-applied` moves only after a
+  run with no failure and no refusal; the record means a refused or failed run never makes the next one see its
+  own teams as made by hand. With no tag yet (the first run), every team that
   already exists is refused unless `adopt_teams` names it.
 - Developers never write to the repositories listed under `infrastructure:`.
 - Everyone in a team is under `people:` with a work email.
@@ -138,8 +141,8 @@ The workflows need:
 - a ruleset on this repository so that only the access App may create, update or delete branches matching
   `request-*`: the request number is the branch name, and a person must not make one.
 - before the first `apply`: list the existing teams the files take over in `adopt_teams`, or create the tag
-  `access-applied` on the commit that describes them. Protect the tag `access-applied` with a ruleset so that
-  only the access App may create, move or delete it.
+  `access-applied` on the commit that describes them. Protect the tags `access-applied` and `access-managed`
+  with a ruleset so that only the access App may create, move or delete them.
 - team access to this repository, which `apply` keeps: the backup team Write (or more), product admins Triage (review, and decline by closing).
 
 ## Development

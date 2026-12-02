@@ -99,6 +99,8 @@ class FakeGitHub:
         self.rate_limit_headers: dict[str, str] = {}
         self.base_permission = "read"
         self.tags: dict[str, str] = {}  # tag name -> commit SHA, in the access repository
+        self.git_objects: dict[str, dict[str, Any]] = {}  # sha -> tree, commit or annotated tag, in the access repo
+        self.tag_objects: dict[str, str] = {}  # tag name -> annotated tag object sha, when the tag is annotated
         self.bootstrapped = True  # helpers.run: the org was set up by applying the repository's first commit
         self._next_id = 1000
 
@@ -320,7 +322,16 @@ class FakeGitHub:
     def get_repo_teams(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         if repo not in self.repos:
             return 404, {"message": "Not Found"}
-        return 200, Page([{"slug": s, "permission": p} for s, p in sorted(self.repos[repo].teams.items())])
+        return 200, Page(
+            [
+                {"slug": s, "permission": p, "parent": self._parent_json(s)}
+                for s, p in sorted(self.repos[repo].teams.items())
+            ]
+        )
+
+    def _parent_json(self, slug: str) -> dict[str, Any] | None:
+        parent = self.teams[slug].parent if slug in self.teams else None
+        return {"slug": parent} if parent else None
 
     def get_collaborators(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         r = self.repos[repo]
@@ -469,9 +480,45 @@ class FakeGitHub:
         return 201, body
 
     def get_tag(self, owner: str, repo: str, name: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        if name in self.tag_objects:
+            return 200, {"ref": f"refs/tags/{name}", "object": {"sha": self.tag_objects[name], "type": "tag"}}
         if name not in self.tags:
             return 404, {"message": "Not Found"}
         return 200, {"ref": f"refs/tags/{name}", "object": {"sha": self.tags[name], "type": "commit"}}
+
+    def get_tag_object(self, owner: str, repo: str, sha: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        obj = self.git_objects.get(sha)
+        return (200, obj) if obj else (404, {"message": "Not Found"})
+
+    def _new_object(self, kind: str, data: dict[str, Any]) -> str:
+        sha = f"{len(self.git_objects) + 1:040x}"
+        self.git_objects[sha] = dict(data, kind=kind, sha=sha)
+        return sha
+
+    def post_tree(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        return 201, {"sha": self._new_object("tree", body)}
+
+    def post_git_commit(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        assert self.git_objects[body["tree"]]["kind"] == "tree"
+        return 201, {"sha": self._new_object("commit", body)}
+
+    def get_contents(self, owner: str, repo: str, file: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        import base64
+
+        commit = self.git_objects.get(query.get("ref", ""))
+        if not commit or commit["kind"] != "commit":
+            return 404, {"message": "Not Found"}
+        for e in self.git_objects[commit["tree"]]["tree"]:
+            if e["path"] == file:
+                return 200, {"content": base64.b64encode(e["content"].encode()).decode(), "encoding": "base64"}
+        return 404, {"message": "Not Found"}
+
+    def managed(self) -> list[str]:
+        """The teams recorded on the tag `access-managed`."""
+        commit = self.git_objects[self.tags["access-managed"]]
+        [entry] = self.git_objects[commit["tree"]]["tree"]
+        teams: list[str] = json.loads(entry["content"])["teams"]
+        return teams
 
     def patch_tag(self, owner: str, repo: str, name: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         if name not in self.tags:
@@ -540,4 +587,8 @@ ROUTES: list[tuple[str, str]] = [
     (rf"/repos/{SEG}/{SEG}/git/ref/tags/{SEG}", "get_tag"),
     (rf"/repos/{SEG}/{SEG}/git/refs/tags/{SEG}", "patch_tag"),
     (rf"/repos/{SEG}/{SEG}/git/refs", "post_ref"),
+    (rf"/repos/{SEG}/{SEG}/git/tags/{SEG}", "get_tag_object"),
+    (rf"/repos/{SEG}/{SEG}/git/trees", "post_tree"),
+    (rf"/repos/{SEG}/{SEG}/git/commits", "post_git_commit"),
+    (rf"/repos/{SEG}/{SEG}/contents/(.+)", "get_contents"),
 ]
