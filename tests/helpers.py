@@ -82,7 +82,7 @@ teams:
   pilot-admins:
     parent: pilot
     permission: admin
-    repositories: [pilot-api]
+    repositories: [pilot-api, pilot-missing]
     members: [ann]
 """
 

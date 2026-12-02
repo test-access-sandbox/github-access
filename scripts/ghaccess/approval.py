@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .changes import lost_admin, lowered, membership_only, raised
+from .changes import admins, lost_admin, lowered, membership_only, raised
 from .github import GitHubClient, path
 from .model import RANK, Config, Files, access_of, admins_of, files_at
 from .notify import request_of
@@ -57,6 +57,8 @@ def automatic(
     if not trusted or trusted in gaining or not is_admin:
         return ""
     if any(lost_admin(before, files, login) for login in lowered(before, files) - {trusted}):
+        return ""
+    if admins(files) - admins(before):  # a new admin approves the file from now on: never automatic
         return ""
     for g in gaining:
         was = access_of(before, g)

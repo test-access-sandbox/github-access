@@ -202,3 +202,20 @@ def test_new_outside_collaborator_counts_as_raised() -> None:
     files = copy.deepcopy(BASE)
     files[P]["outside_collaborators"] = [{"login": "ext", "repository": "demo-api", "permission": "read"}]
     assert raised(BASE, files) == {"ext"}
+
+
+def test_joining_admins_counts_as_more_access() -> None:
+    """The reviewer's probe: bob reads already; joining an `-admins` that grants nothing more is still more access."""
+    from ghaccess.changes import lowered
+
+    base = copy.deepcopy(BASE)
+    base[P]["people"]["eve"] = "e@x.io"
+    base[P]["teams"]["demo"]["members"].append("eve")
+    base[P]["teams"]["demo-admins"]["permission"] = "read"  # as the probe had it; check refuses this now
+    base[P]["teams"]["demo-admins"]["repositories"] = []
+    joined = copy.deepcopy(base)
+    joined[P]["teams"]["demo-admins"]["members"].append("eve")
+    assert raised(base, joined) == {"eve"}
+    assert lowered(joined, base) == {"eve"}
+    assert auto(joined, "eve", before=base) == ""
+    assert auto(joined, "ann", before=base) == ""  # an admin adding an admin is never automatic

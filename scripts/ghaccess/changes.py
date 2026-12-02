@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .model import LEVEL, RANK, Files, ProductFile, access_of
+from .model import LEVEL, RANK, Files, ProductFile, access_of, admins_of
 
 
 def raised(before: Files, after: Files) -> set[str]:
@@ -30,7 +30,7 @@ def raised(before: Files, after: Files) -> set[str]:
 
     b = grants(before)
     out |= {login for (r, login), lvl in grants(after).items() if RANK[lvl] > RANK.get(b.get((r, login), ""), -1)}
-    return out
+    return out | {login for _, login in admins(after) - admins(before)}
 
 
 def lowered(before: Files, after: Files) -> set[str]:
@@ -46,7 +46,15 @@ def lowered(before: Files, after: Files) -> set[str]:
         if any(
             RANK[lvl] > RANK.get(access_of(after, login).get(r, ""), -1) for r, lvl in access_of(before, login).items()
         )
-    }
+    } | {login for _, login in admins(before) - admins(after)}
+
+
+def admins(files: Files) -> set[tuple[str, str]]:
+    """(product, login) for everyone in a product's `-admins` team.
+
+    Joining one is more access (they approve the file) even when no repository level changes; leaving is less.
+    """
+    return {(str(d.get("product")), m) for d in files.values() for m in admins_of(d)}
 
 
 def lost_admin(before: Files, after: Files, login: str) -> bool:

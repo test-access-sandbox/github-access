@@ -217,3 +217,56 @@ def test_nesting_depth() -> None:
 
     assert not [e for e in check(CFG, nested(3)) if "deep" in e]
     assert "teams/p.yaml: team p-3: nested too deep: at most 3 levels below `p`" in check(CFG, nested(4))
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            "    repositories: [demo-api, demo-web]",
+            "    repositories: [demo-api, demo-web, github-access]",
+            "teams/demo.yaml: team demo-developers: `github-access` is kept for the access machinery: no product may list it",
+        ),
+        (
+            "    repositories: [demo-api, demo-web]",
+            "    repositories: [demo-api, demo-web, Access-Requests]",
+            "teams/demo.yaml: team demo-developers: `Access-Requests` is kept for the access machinery: no product may list it",
+        ),
+        (
+            "    repositories: [demo-api, demo-web]",
+            "    repositories: [demo-api, demo-web, .github]",
+            "teams/demo.yaml: team demo-developers: `.github` is kept for the access machinery: no product may list it",
+        ),
+        (
+            "infrastructure: [demo-infra]",
+            "infrastructure: [demo-infra, github-access]",
+            "teams/demo.yaml: `github-access` is kept for the access machinery: no product may list it",
+        ),
+        (
+            "    repository: demo-api\n",
+            "    repository: .github\n",
+            "teams/demo.yaml: outside collaborator bob-ext: `.github` is kept for the access machinery: no product may list it",
+        ),
+        (
+            "    permission: admin\n",
+            "    permission: maintain\n",
+            "teams/demo.yaml: team demo-admins: permission must be admin",
+        ),
+        (
+            "    permission: admin\n    repositories: [demo-api, demo-infra, demo-web]",
+            "    permission: admin\n    repositories: [demo-api]",
+            "teams/demo.yaml: team demo-admins: needs every repository of the product (missing: demo-infra, demo-web)",
+        ),
+    ],
+)
+def test_machinery_and_admin_rules(old: str, new: str, message: str) -> None:
+    assert message in errors(demo=edit(DEMO, old, new))
+
+
+@pytest.mark.parametrize("name", ["iam", "legacy-keep", "github-access", "access-requests"])
+def test_machinery_team_names_are_kept(name: str) -> None:
+    """A product called like the backup team, a kept team or the machinery's repositories."""
+    text = PILOT.replace("pilot", name)
+    assert f"teams/{name}.yaml: team {name}: this name is kept for the access machinery (config.yaml)" in check(
+        CFG, {f"teams/{name}.yaml": yaml.safe_load(text)}
+    )

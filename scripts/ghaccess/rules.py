@@ -29,6 +29,18 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
     repo_files: dict[str, set[str]] = {}
     team_files: dict[str, str] = {}
     today = today or datetime.date.today()
+    # Names the machinery uses: no product file may claim them.
+    reserved_repos = {str(cfg.get(k) or "").lower() for k in ("access_repo", "request_repo")} | {".github"}
+    reserved_repos.discard("")
+    reserved_teams = {
+        str(cfg.get(k) or "").lower() for k in ("access_repo", "request_repo", "backup_team", "everyone_team")
+    }
+    reserved_teams |= {str(t).lower() for t in cfg.get("keep_teams") or []}
+    reserved_teams.discard("")
+
+    def claims(r: object) -> bool:
+        return str(r).lower() in reserved_repos
+
     for path, d in files.items():
 
         def e(msg: str, path: str = path) -> None:
@@ -55,6 +67,8 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
         for r in sorted(map(str, infra)):
             if not REPO.match(r):
                 e(f"`{r}` is not a repository name")
+            elif claims(r):
+                e(f"`{r}` is kept for the access machinery: no product may list it")
         teams = d.get("teams") or {}
         if p not in teams:
             e(f"needs the product team `{p}`")
@@ -65,6 +79,8 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
             where = f"team {name}"
             if name == cfg["everyone_team"]:
                 e(f"{where}: this name is kept for the all-members team")
+            elif str(name).lower() in reserved_teams:
+                e(f"{where}: this name is kept for the access machinery (config.yaml)")
             if name != p and not name.startswith(p + "-"):
                 e(f"{where}: the name must start with `{p}-`")
             if not TEAM.match(str(name)):
@@ -108,7 +124,19 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
             for r in repos:
                 if not REPO.match(str(r)):
                     e(f"{where}: `{r}` is not a repository name")
+                elif claims(r):
+                    e(f"{where}: `{r}` is kept for the access machinery: no product may list it")
                 repo_files.setdefault(r, set()).add(path)
+        admins_team = teams.get(f"{p}-admins")
+        if isinstance(admins_team, dict):
+            # The admins approve every change to the file, so they hold Admin on everything it reaches.
+            everything = {str(r) for t in teams.values() for r in (t or {}).get("repositories") or []}
+            everything |= {str(oc["repository"]) for oc in d.get("outside_collaborators") or [] if oc.get("repository")}
+            if admins_team.get("permission") != "admin":
+                e(f"team {p}-admins: permission must be admin")
+            missing = sorted(everything - {str(r) for r in admins_team.get("repositories") or []})
+            if missing:
+                e(f"team {p}-admins: needs every repository of the product (missing: {', '.join(missing)})")
         for oc in d.get("outside_collaborators") or []:
             who = f"outside collaborator {oc.get('login')}"
             for key in ("login", "repository", "permission", "sponsor", "reason", "expires"):
@@ -118,6 +146,8 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
                 e(f"{who}: `{oc['login']}` is not a GitHub login")
             if oc.get("repository") and not REPO.match(str(oc["repository"])):
                 e(f"{who}: `{oc['repository']}` is not a repository name")
+            elif oc.get("repository") and claims(oc["repository"]):
+                e(f"{who}: `{oc['repository']}` is kept for the access machinery: no product may list it")
             if oc.get("permission") not in ("read", "triage", "write"):
                 e(f"{who}: write at most")
             if oc.get("sponsor") and str(oc["sponsor"]).lower() not in known:
