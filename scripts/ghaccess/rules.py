@@ -24,6 +24,9 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
             e("`product:` must match the file name")
             continue
         people = d.get("people") or {}
+        known = {str(login).lower() for login in people}
+        if len(known) != len(people):
+            e("someone is under people twice, spelled with different capitals: GitHub logins ignore case")
         for login, mail in people.items():
             if not LOGIN.match(str(login)):
                 e(f"`{login}` is not a GitHub login")
@@ -68,10 +71,10 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
             if perm == "maintain" and not name.endswith("-maintainers"):
                 e(f"{where}: only a -maintainers team may have maintain")
             members = t.get("members") or []
-            if len(members) != len(set(members)):
+            if len(members) != len({str(m).lower() for m in members}):
                 e(f"{where}: someone is listed twice")
             for m in members:
-                if m not in people:
+                if str(m).lower() not in known:
                     e(f"{where}: {m} must be listed under people, with their email")
             for suffix, most in MAX_MEMBERS.items():
                 if name.endswith(suffix) and len(members) > most:
@@ -95,7 +98,7 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
                 e(f"{who}: `{oc['repository']}` is not a repository name")
             if oc.get("permission") not in ("read", "triage", "write"):
                 e(f"{who}: write at most")
-            if oc.get("sponsor") and oc["sponsor"] not in people:
+            if oc.get("sponsor") and str(oc["sponsor"]).lower() not in known:
                 e(f"{who}: the sponsor must be listed under people")
             exp = oc.get("expires")
             if isinstance(exp, datetime.date) and exp < today:

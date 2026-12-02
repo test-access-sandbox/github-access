@@ -25,7 +25,7 @@ import sys
 
 from .approval import approval
 from .github import GitHubClient, Transport, path
-from .model import APPROVAL_MARK, GIT_REF, PLAN_MARK, Config, load
+from .model import APPROVAL_MARK, GIT_REF, PLAN_MARK, Config, load, normalize
 from .notify import declined, notify_applied
 from .plan import apply, markdown, plan
 from .rules import check
@@ -103,6 +103,7 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
         return 0
     if errs:
         sys.exit("Fix the files first:\n" + "\n".join(f"- {e}" for e in errs))
+    files = normalize(files)
     gh = client(transport)
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
 
@@ -113,7 +114,7 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
         upsert_comment(gh, cfg, args.pr, APPROVAL_MARK, f"{APPROVAL_MARK}\n{result.text}")
         if not result.ok and result.ask:
             requested = path("repos", org, repo, "pulls", args.pr, "requested_reviewers")
-            already = {u["login"] for u in gh.get(requested)["users"]}
+            already = {u["login"].lower() for u in gh.get(requested)["users"]}
             if not already & set(result.ask):
                 gh.request("POST", requested, {"reviewers": result.ask[:10]}, ok=(422,))
         # The result is a commit status named independent-approval, posted with the workflow's own token so

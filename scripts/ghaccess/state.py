@@ -58,11 +58,11 @@ def fetch_teams(gh: GitHubClient, org: str, slugs: list[str]) -> dict[str, TeamS
             team = found.get(f"t{i}")
             if team is None:
                 continue
-            members = {e["node"]["login"]: e["role"] for e in team["members"]["edges"]}
+            members = {e["node"]["login"].lower(): e["role"] for e in team["members"]["edges"]}
             page = team["members"]["pageInfo"]
             while page["hasNextPage"]:
                 more = _members_page(gh, org, slug, page["endCursor"])
-                members.update({e["node"]["login"]: e["role"] for e in more["edges"]})
+                members.update({e["node"]["login"].lower(): e["role"] for e in more["edges"]})
                 page = more["pageInfo"]
             out[slug] = TeamState(team["databaseId"], (team.get("parentTeam") or {}).get("slug"), members)
     return out
@@ -98,8 +98,8 @@ def current(cfg: dict[str, Any], managed: set[str], team_slugs: list[str], gh: G
     """What GitHub looks like now, for the teams and repositories the files manage."""
     org = cfg["org"]
     now = OrgState(
-        members={m["login"] for m in gh.paginate(path("orgs", org, "members"))},
-        owners={m["login"] for m in gh.paginate(path("orgs", org, "members") + "?role=admin")},
+        members={m["login"].lower() for m in gh.paginate(path("orgs", org, "members"))},
+        owners={m["login"].lower() for m in gh.paginate(path("orgs", org, "members") + "?role=admin")},
     )
     now.teams = fetch_teams(gh, org, team_slugs)
     wanted = sorted(managed | {cfg["request_repo"], cfg.get("access_repo") or cfg["request_repo"]})
@@ -110,11 +110,11 @@ def current(cfg: dict[str, Any], managed: set[str], team_slugs: list[str], gh: G
         now.repos[r] = {t["slug"]: t["permission"] for t in gh.paginate(path("repos", org, r, "teams"))}
         if r in managed:
             now.direct[r] = {
-                c["login"]: c["role_name"]
+                c["login"].lower(): c["role_name"]
                 for c in gh.paginate(path("repos", org, r, "collaborators") + "?affiliation=direct")
             }
             now.invites[r] = {
-                i["invitee"]["login"]: i["id"]
+                i["invitee"]["login"].lower(): i["id"]
                 for i in gh.paginate(path("repos", org, r, "invitations"))
                 if i.get("invitee")
             }

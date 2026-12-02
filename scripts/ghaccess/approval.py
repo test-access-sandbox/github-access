@@ -40,7 +40,7 @@ def automatic(
         return ""
     if not all(p in before and p in files and membership_only(before[p], files[p]) for p in products):
         return ""
-    author = pr["user"]["login"]
+    author = pr["user"]["login"].lower()
     by_bot = pr["user"].get("type") == "Bot" or author.endswith("[bot]")
     trusted = (asked_by if by_bot and not pushers else None) if by_bot else (author if pushers <= {author} else None)
     is_admin = bool(trusted) and all(trusted in admins_of(before[p]) for p in products)
@@ -87,23 +87,26 @@ def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, roo
     other = sorted(p for p in paths if p not in products)
 
     _, asked_by = request_of(cfg, pr)
-    requester = asked_by or pr["user"]["login"]
+    asked_by = asked_by.lower() if asked_by else None
+    requester = (asked_by or pr["user"]["login"]).lower()
     pushers: set[str] = set()
     for c in gh.paginate(path("repos", org, repo, "pulls", n, "commits")):
         for k in ("author", "committer"):
             if c.get(k) and c[k].get("type") != "Bot" and c[k]["login"] != "web-flow":
-                pushers.add(c[k]["login"])
+                pushers.add(c[k]["login"].lower())
     gaining = raised(before, files)
     conflicted = {requester} | pushers | gaining
 
     latest: dict[str, str] = {}
     for rv in gh.paginate(path("repos", org, repo, "pulls", n, "reviews")):
         if rv["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-            latest[rv["user"]["login"]] = rv["state"]
+            latest[rv["user"]["login"].lower()] = rv["state"]
     approved = {u for u, s in latest.items() if s == "APPROVED"}
     backup_team = cfg.get("backup_team")
     backup = (
-        {m["login"] for m in gh.paginate(path("orgs", org, "teams", backup_team, "members"))} if backup_team else set()
+        {m["login"].lower() for m in gh.paginate(path("orgs", org, "teams", backup_team, "members"))}
+        if backup_team
+        else set()
     )
 
     body = pr.get("body") or ""
@@ -125,7 +128,7 @@ def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, roo
             f"{', '.join('@' + g for g in got) or 'waiting'} |"
         )
     if other:
-        eligible = backup - conflicted - {pr["user"]["login"]}
+        eligible = backup - conflicted - {pr["user"]["login"].lower()}
         got = sorted(approved & eligible)
         ok = ok and bool(got)
         ask |= set() if got else eligible
@@ -159,4 +162,4 @@ def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, roo
             f"Not counted: {', '.join('@' + b for b in blocked)} asked for, pushed to, or gains access "
             f"from this change, so cannot approve it.",
         ]
-    return Approval(ok, "\n".join(lines), sorted(ask - {pr["user"]["login"]}), pr)
+    return Approval(ok, "\n".join(lines), sorted(ask - {pr["user"]["login"].lower()}), pr)

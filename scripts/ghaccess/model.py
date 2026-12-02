@@ -6,6 +6,7 @@ approval logic all read the same structure the people editing the files see.
 
 from __future__ import annotations
 
+import copy
 import glob
 import os
 import re
@@ -49,8 +50,35 @@ def _git(root: str, *args: str) -> str:
     return subprocess.run(["git", "-C", root, *args], check=True, capture_output=True, text=True).stdout
 
 
+def normalize(files: Files) -> Files:
+    """A copy with every login in lower case. GitHub logins ignore case, so `Ann` and `ann` are one person.
+
+    `check` runs on the files as written (it rejects two spellings of one login); everything after it works
+    on normalized files and on lower-cased logins from the API.
+    """
+    out: Files = {}
+    for p, d in files.items():
+        d = copy.deepcopy(d)
+        if isinstance(d.get("people"), dict):
+            d["people"] = {_low(k): v for k, v in d["people"].items()}
+        for t in (d.get("teams") or {}).values():
+            if isinstance(t, dict) and isinstance(t.get("members"), list):
+                t["members"] = [_low(m) for m in t["members"]]
+        for oc in d.get("outside_collaborators") or []:
+            if isinstance(oc, dict):
+                for key in ("login", "sponsor"):
+                    if key in oc:
+                        oc[key] = _low(oc[key])
+        out[p] = d
+    return out
+
+
+def _low(value: Any) -> Any:
+    return value.lower() if isinstance(value, str) else value
+
+
 def files_at(root: str, ref: str) -> Files:
-    """The product files as they are at a git ref, e.g. the pull request's base.
+    """The product files as they are at a git ref, e.g. the pull request's base, with logins normalized.
 
     Raises subprocess.CalledProcessError when git can't read the ref (e.g. a commit with no parent).
     """
@@ -60,7 +88,7 @@ def files_at(root: str, ref: str) -> Files:
     for name in _git(root, "ls-tree", "--name-only", ref, "teams/").split():
         if name.endswith(".yaml"):
             out[name] = yaml.safe_load(_git(root, "show", f"{ref}:{name}")) or {}
-    return out
+    return normalize(out)
 
 
 def mode_of(d: ProductFile) -> str:
