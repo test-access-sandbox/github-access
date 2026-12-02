@@ -98,12 +98,15 @@ def client(transport: Transport | None) -> GitHubClient:
 def main(argv: list[str] | None = None, *, root: str | None = None, transport: Transport | None = None) -> int:
     args = parser().parse_args(argv)
     root = root or ROOT
-    cfg, files = load(root)
-    if args.command == "approval":
-        try:  # the files of the commit judged, whatever is in the working tree
+    try:
+        cfg, files = load(root)
+        if args.command == "approval":  # the files of the commit judged, whatever is in the working tree
             files = files_at(root, args.head, normalized=False)
-        except subprocess.CalledProcessError:
-            sys.exit(f"git can't read commit {args.head}: fetch it first.")
+    except subprocess.CalledProcessError:
+        sys.exit(f"git can't read commit {args.head}: fetch it first.")
+    except ValueError as err:
+        print(f"The files break these rules:\n- {err}")
+        return 1
     errs = check(cfg, files)
     if args.command == "check":
         if errs:

@@ -10,6 +10,7 @@ import copy
 import glob
 import os
 import re
+import stat
 import subprocess
 from typing import Any
 
@@ -37,14 +38,26 @@ GIT_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./^~-]*$")  # HEAD, a SHA, SHA^1:
 
 
 def load(root: str) -> tuple[Config, Files]:
-    """config.yaml and every teams/*.yaml under `root`."""
+    """config.yaml and every teams/*.yaml under `root`.
+
+    Raises ValueError for a symbolic link: a pull request could point a product file at any file on the runner.
+    """
+    for p in ("config.yaml", "teams"):
+        _no_link(root, p)
     with open(os.path.join(root, "config.yaml")) as f:
         cfg: Config = yaml.safe_load(f)
     files: Files = {}
     for path in sorted(glob.glob(os.path.join(root, "teams", "*.yaml"))):
+        _no_link(root, os.path.relpath(path, root))
         with open(path) as f:
             files[os.path.relpath(path, root)] = yaml.safe_load(f) or {}
     return cfg, files
+
+
+def _no_link(root: str, rel: str) -> None:
+    full = os.path.join(root, rel)
+    if os.path.lexists(full) and stat.S_ISLNK(os.lstat(full).st_mode):
+        raise ValueError(f"{rel} is a symbolic link: product files and config.yaml must be plain files")
 
 
 def _git(root: str, *args: str) -> str:
@@ -86,9 +99,14 @@ def files_at(root: str, ref: str, *, normalized: bool = True) -> Files:
     if not GIT_REF.match(ref):
         raise ValueError(f"not a git ref: {ref!r}")
     out: Files = {}
-    for name in _git(root, "ls-tree", "--name-only", ref, "teams/").split():
-        if name.endswith(".yaml"):
-            out[name] = yaml.safe_load(_git(root, "show", f"{ref}:{name}")) or {}
+    for line in _git(root, "ls-tree", ref, "teams/").splitlines():
+        meta, _, name = line.partition("\t")
+        if not name.endswith(".yaml"):
+            continue
+        mode = meta.split()[0]
+        if mode not in ("100644", "100755"):  # 120000 is a symbolic link
+            raise ValueError(f"{name} at {ref} is not a plain file (git mode {mode})")
+        out[name] = yaml.safe_load(_git(root, "show", f"{ref}:{name}")) or {}
     return normalize(out) if normalized else out
 
 

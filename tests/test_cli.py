@@ -109,3 +109,32 @@ def test_restore_refuses_another_org(tmp_path: Path, monkeypatch: Any) -> None:
     )
     r = run("restore", [str(snap)], make_repo(tmp_path / "repo", BOTH), FakeGitHub(), monkeypatch)
     assert r.code == "The snapshot is of elsewhere, this config is for test-org."
+
+
+def test_a_symbolic_link_under_teams_is_refused(tmp_path: Path, monkeypatch: Any) -> None:
+    """A product file pointing elsewhere on the runner is never read."""
+    root = make_repo(tmp_path / "repo", BOTH)
+    secret = tmp_path / "secret.yaml"
+    secret.write_text("product: x\n")
+    (root / "teams" / "x.yaml").symlink_to(secret)
+    r = run("cli", ["check"], root, FakeGitHub(), monkeypatch)
+    assert r.code == 1
+    assert (
+        r.out
+        == "The files break these rules:\n- teams/x.yaml is a symbolic link: product files and config.yaml must be plain files\n"
+    )
+
+
+def test_a_symbolic_link_in_the_commit_judged_is_refused(tmp_path: Path, monkeypatch: Any) -> None:
+    from helpers import git
+
+    root = make_repo(tmp_path / "repo", BOTH)
+    (root / "teams" / "x.yaml").symlink_to("/etc/hostname")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "link")
+    head = git(root, "rev-parse", "HEAD")
+    (root / "teams" / "x.yaml").unlink()  # the working tree is clean; the commit is not
+    r = run("cli", ["approval", "1", "HEAD~1", head], root, FakeGitHub(), monkeypatch)
+    assert r.code == 1
+    assert "teams/x.yaml at " in r.out
+    assert "is not a plain file (git mode 120000)" in r.out
