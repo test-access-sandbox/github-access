@@ -27,13 +27,16 @@ jobs:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          # Only what this needs: read the pull request here, and comment on and close the request.
+          # Only what this needs: read the pull request here and who may decide it (the backup team's
+          # members), and comment on and close the request.
           repositories: ${{ github.event.repository.name }},${{ vars.REQUEST_REPO || 'access-requests' }}
           permission-pull-requests: read
           permission-issues: write
+          permission-members: read
 
       - name: Tell the requester
         run: python scripts/access.py declined "$PR_NUMBER"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

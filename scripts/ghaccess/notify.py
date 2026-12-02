@@ -8,7 +8,7 @@ from typing import Any
 
 from .changes import lowered, raised
 from .github import GitHubClient, path
-from .model import PLAN_MARK, WORD, Config, Files, access_of, files_at, mode_of
+from .model import PLAN_MARK, WORD, Config, Files, access_of, admins_of, files_at, mode_of
 from .origin import login_of, request_number, request_of
 
 
@@ -142,8 +142,10 @@ def _applied(root: str, sha: str) -> bool:
     return r.returncode == 0
 
 
-def declined(gh: GitHubClient, cfg: Config, n: int) -> None:
-    """PR n was closed unmerged: quote the latest human comment on the request, and close it."""
+def declined(gh: GitHubClient, cfg: Config, files: Files, n: int) -> None:
+    """PR n was closed unmerged: quote the latest comment from someone who could have approved it, and close the
+    request. Only the product's admins (as the files are on main) and the backup team are quoted: anyone else's
+    words would read as the decision."""
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
     pr = gh.get(path("repos", org, repo, "pulls", n))
     if pr.get("merged_at"):
@@ -151,12 +153,18 @@ def declined(gh: GitHubClient, cfg: Config, n: int) -> None:
     number, _ = request_of(gh, cfg, pr)
     if not number:
         return
+    changed = {f["filename"] for f in gh.paginate(path("repos", org, repo, "pulls", n, "files"))}
+    deciders = {m for p in changed if p in files for m in admins_of(files[p])}
+    if cfg.get("backup_team"):
+        deciders |= {login_of(m) for m in gh.paginate(path("orgs", org, "teams", cfg["backup_team"], "members"))}
     # Comments have created_at; reviews have submitted_at instead.
     said = [
-        (c.get("created_at") or c.get("submitted_at") or "", c["user"]["login"], c.get("body") or "")
+        (c.get("created_at") or c.get("submitted_at") or "", login_of(c.get("user")), c.get("body") or "")
         for c in gh.paginate(path("repos", org, repo, "issues", n, "comments"))
         + gh.paginate(path("repos", org, repo, "pulls", n, "reviews"))
-        if c["user"]["type"] != "Bot" and (c.get("body") or "").strip() and PLAN_MARK not in (c.get("body") or "")
+        if login_of(c.get("user")) in deciders
+        and (c.get("body") or "").strip()
+        and PLAN_MARK not in (c.get("body") or "")
     ]
     if said:
         _, who, text = max(said)

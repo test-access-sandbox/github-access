@@ -160,6 +160,8 @@ def declined(
     tmp_path: Path, monkeypatch: Any, pull: Pull, comments: list[dict[str, Any]]
 ) -> tuple[list[str], dict[Any, Any]]:
     g = FakeGitHub("test-org")
+    g.add_team("iam", None, {"godc": "MEMBER"})
+    pull.files = pull.files or ["teams/demo.yaml"]  # demo's admins: ann and bob
     g.add_pull("github-access", pull)
     g.comments[("github-access", pull.number)] = list(comments)
     run("cli", ["declined", str(pull.number)], make_repo(tmp_path, BOTH), g, monkeypatch)
@@ -282,3 +284,25 @@ def test_a_failure_is_told_only_to_requests_it_concerns(tmp_path: Path, monkeypa
         "state": "closed",
         "state_reason": "completed",
     }
+
+
+def test_declined_quotes_only_who_could_approve(tmp_path: Path, monkeypatch: Any) -> None:
+    """cat (not an admin of demo, not in iam) wrote last: their words are not the decision; bob's are."""
+    words = [
+        *HUMAN,
+        {"id": 9, "user": {"login": "cat", "type": "User"}, "body": "Rejected!", "created_at": "2026-02-01"},
+    ]
+    said, _ = declined(tmp_path, monkeypatch, app_pull(49, "kofi", 59), words)
+    assert said == ["Declined by @bob in https://github.com/test-org/github-access/pull/49:\n\n> Agree."]
+
+
+def test_declined_quotes_the_backup_team(tmp_path: Path, monkeypatch: Any) -> None:
+    words = [*HUMAN, {"id": 9, "user": {"login": "GodC", "type": "User"}, "body": "No.", "created_at": "2026-02-01"}]
+    said, _ = declined(tmp_path, monkeypatch, app_pull(50, "kofi", 60), words)
+    assert said == ["Declined by @godc in https://github.com/test-org/github-access/pull/50:\n\n> No."]
+
+
+def test_declined_by_someone_else_only(tmp_path: Path, monkeypatch: Any) -> None:
+    words = [{"id": 9, "user": {"login": "cat", "type": "User"}, "body": "No way", "created_at": "2026-02-01"}]
+    said, _ = declined(tmp_path, monkeypatch, app_pull(51, "kofi", 61), words)
+    assert said[0].startswith("Declined in https://github.com/test-org/github-access/pull/51 with no reason given.")

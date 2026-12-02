@@ -192,5 +192,5 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
             return 1
 
     elif args.command == "declined":
-        declined(gh, cfg, args.pr)
+        declined(gh, cfg, files, args.pr)
     return 0
