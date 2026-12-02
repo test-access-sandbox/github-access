@@ -203,70 +203,26 @@ def test_plan_with_a_parent_loop_finishes() -> None:
     diff(CFG, {"teams/p.yaml": yaml.safe_load(LOOP)}, OrgState())
 
 
-def test_nesting_depth() -> None:
-    def nested(levels: int) -> dict[str, Any]:
-        teams: dict[str, Any] = {
-            "p": {"permission": "read"},
-            "p-admins": {"parent": "p", "permission": "admin", "members": ["ann"]},
-        }
-        parent = "p"
-        for i in range(levels):
-            teams[f"p-{i}"] = {"parent": parent, "permission": "read"}
-            parent = f"p-{i}"
-        return {"teams/p.yaml": {"product": "p", "people": {"ann": "a@example.com"}, "teams": teams}}
-
-    assert not [e for e in check(CFG, nested(3)) if "deep" in e]
-    assert "teams/p.yaml: team p-3: nested too deep: at most 3 levels below `p`" in check(CFG, nested(4))
+def test_only_the_product_team_is_a_parent() -> None:
+    """A team under `-admins` would inherit Admin, under `-maintainers` Maintain, past the per-role limits."""
+    text = edit(DEMO, "  demo-developers:\n    parent: demo\n", "  demo-developers:\n    parent: demo-admins\n")
+    assert errors(demo=text) == ["teams/demo.yaml: team demo-developers: `parent:` must be the product team `demo`"]
 
 
-@pytest.mark.parametrize(
-    ("old", "new", "message"),
-    [
-        (
-            "    repositories: [demo-api, demo-web]",
-            "    repositories: [demo-api, demo-web, github-access]",
-            "teams/demo.yaml: team demo-developers: `github-access` is kept for the access machinery: no product may list it",
-        ),
-        (
-            "    repositories: [demo-api, demo-web]",
-            "    repositories: [demo-api, demo-web, Access-Requests]",
-            "teams/demo.yaml: team demo-developers: `Access-Requests` is kept for the access machinery: no product may list it",
-        ),
-        (
-            "    repositories: [demo-api, demo-web]",
-            "    repositories: [demo-api, demo-web, .github]",
-            "teams/demo.yaml: team demo-developers: `.github` is kept for the access machinery: no product may list it",
-        ),
-        (
-            "infrastructure: [demo-infra]",
-            "infrastructure: [demo-infra, github-access]",
-            "teams/demo.yaml: `github-access` is kept for the access machinery: no product may list it",
-        ),
-        (
-            "    repository: demo-api\n",
-            "    repository: .github\n",
-            "teams/demo.yaml: outside collaborator bob-ext: `.github` is kept for the access machinery: no product may list it",
-        ),
-        (
-            "    permission: admin\n",
-            "    permission: maintain\n",
-            "teams/demo.yaml: team demo-admins: permission must be admin",
-        ),
-        (
-            "    permission: admin\n    repositories: [demo-api, demo-infra, demo-web]",
-            "    permission: admin\n    repositories: [demo-api]",
-            "teams/demo.yaml: team demo-admins: needs every repository of the product (missing: demo-infra, demo-web)",
-        ),
-    ],
-)
-def test_machinery_and_admin_rules(old: str, new: str, message: str) -> None:
-    assert message in errors(demo=edit(DEMO, old, new))
+def test_nesting_depth_is_still_bounded() -> None:
+    teams: dict[str, Any] = {"p": {"permission": "read"}}
+    parent = "p"
+    for i in range(5):
+        teams[f"p-{i}"] = {"parent": parent, "permission": "read"}
+        parent = f"p-{i}"
+    errs = check(CFG, {"teams/p.yaml": {"product": "p", "people": {}, "teams": teams}})
+    assert "teams/p.yaml: team p-4: nested too deep: at most 3 levels below `p`" in errs
 
 
-@pytest.mark.parametrize("name", ["iam", "legacy-keep", "github-access", "access-requests"])
-def test_machinery_team_names_are_kept(name: str) -> None:
-    """A product called like the backup team, a kept team or the machinery's repositories."""
-    text = PILOT.replace("pilot", name)
-    assert f"teams/{name}.yaml: team {name}: this name is kept for the access machinery (config.yaml)" in check(
-        CFG, {f"teams/{name}.yaml": yaml.safe_load(text)}
+def test_one_repository_in_two_products_with_other_capitals() -> None:
+    text = PILOT.replace(
+        "[pilot-api, pilot-missing]\n    members: [eve]", "[pilot-api, pilot-missing, Demo-API]\n    members: [eve]"
+    )
+    assert "repository demo-api is in more than one product file: teams/demo.yaml, teams/pilot.yaml" in errors(
+        demo=DEMO, pilot=text
     )

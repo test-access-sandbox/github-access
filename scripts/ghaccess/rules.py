@@ -98,6 +98,8 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
             if name != p and parent not in teams:
                 e(f"{where}: `parent:` must be a team in this file")
             elif name != p:
+                if parent != p:  # a child inherits its parent's access: under -admins it would have Admin
+                    e(f"{where}: `parent:` must be the product team `{p}`")
                 chain = chain_of(teams, name)
                 last = (teams.get(chain[-1]) or {}).get("parent")
                 if last in chain:
@@ -130,7 +132,7 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
                     e(f"{where}: `{r}` is not a repository name")
                 elif claims(r):
                     e(f"{where}: `{r}` is kept for the access machinery: no product may list it")
-                repo_files.setdefault(r, set()).add(path)
+                repo_files.setdefault(str(r).lower(), set()).add(path)  # GitHub names ignore case
         admins_team = teams.get(f"{p}-admins")
         if isinstance(admins_team, dict):
             # The admins approve every change to the file, so they hold Admin on everything it reaches.
@@ -160,7 +162,7 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
             if isinstance(exp, datetime.date) and exp < today:
                 e(f"{who}: expired on {exp}; renew it or remove the entry")
             if oc.get("repository"):
-                repo_files.setdefault(oc["repository"], set()).add(path)
+                repo_files.setdefault(str(oc["repository"]).lower(), set()).add(path)
     for r, paths in sorted(repo_files.items()):
         if len(paths) > 1:
             errs.append(f"repository {r} is in more than one product file: {', '.join(sorted(paths))}")

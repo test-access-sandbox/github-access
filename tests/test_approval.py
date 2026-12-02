@@ -362,13 +362,8 @@ def test_a_persons_requested_by_line_is_ignored(tmp_path: Path, monkeypatch: Any
             "  demo-qa:\n    parent: demo\n    permission: read\n    members: []\n  demo-admins:\n",
             "new team `demo-qa`",
         ),
-        (
-            "  demo-maintainers:\n    parent: demo\n",
-            "  demo-maintainers:\n    parent: demo-developers\n",
-            "`demo-maintainers` moves under `demo-developers`",
-        ),
     ],
-    ids=["repository", "team", "parent"],
+    ids=["repository", "team"],
 )
 def test_changes_to_what_the_product_is_need_the_backup_team(
     tmp_path: Path, monkeypatch: Any, old: str, new: str, why: str
