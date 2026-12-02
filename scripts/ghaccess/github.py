@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 API_URL = "https://api.github.com"
-USER_AGENT = "github-org-access"
+USER_AGENT = "access-as-code"  # each repository's CLI passes its own
 TIMEOUT = 30.0
 MAX_RETRIES = 4
 MAX_WAIT = 120.0  # seconds; a rate limit that resets later than this fails the run instead of stalling it

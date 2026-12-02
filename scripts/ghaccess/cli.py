@@ -92,7 +92,7 @@ def client(transport: Transport | None) -> GitHubClient:
     token = os.environ.get("GH_TOKEN")
     if not token:
         sys.exit("GH_TOKEN is not set: plan, apply, declined and approval need the access App's token.")
-    return GitHubClient(token, transport=transport)
+    return GitHubClient(token, transport=transport, user_agent="github-access")
 
 
 def main(argv: list[str] | None = None, *, root: str | None = None, transport: Transport | None = None) -> int:
