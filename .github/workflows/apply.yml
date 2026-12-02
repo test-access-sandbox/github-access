@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 2   # the merge's parent: who the change was for
+          fetch-depth: 0   # every merge since the last run: who each change was for
           persist-credentials: false
 
       - run: pip install --quiet --require-hashes -r requirements.txt
@@ -35,14 +35,17 @@ jobs:
           owner: ${{ github.repository_owner }}
           # The installation's own permissions and repositories: this changes the org's teams and the access of every repository the files manage.
 
+      # Every run tells each request whose pull request is merged into this commit and is still open, so a
+      # run GitHub cancelled (it keeps one pending run) is caught up by the next one, the schedule included.
       - name: Apply
         run: |
-          if [ -n "$NOTIFY_SHA" ]; then
-            python scripts/access.py apply --notify "$NOTIFY_SHA"
+          if [ -n "$BEFORE_SHA" ]; then
+            python scripts/access.py apply --notify --base "$BEFORE_SHA"
           else
-            python scripts/access.py apply
+            python scripts/access.py apply --notify
           fi
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          # After a merge: tell the requests it came from. Empty for the schedule and manual runs.
-          NOTIFY_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          # After a push: main before it, so a team new to the files that already exists is not taken over.
+          BEFORE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}

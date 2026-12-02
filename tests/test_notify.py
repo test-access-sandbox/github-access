@@ -37,15 +37,9 @@ def notify(
     fail: tuple[str, str] | None = None,
     single: bool = False,
 ) -> tuple[int | str, list[str], dict[Any, Any]]:
+    """Merge pull request 21 (made from `body`) as the HEAD commit, then `apply --notify`."""
     g = drift_org()
     run("cli", ["apply"], make_repo(tmp_path / "applied", BOTH), g, monkeypatch)
-    m = re.search(r"Requested by @(\S+?):.*Request: test-org/access-requests#(\d+)", body, re.S)
-    pull = (
-        app_pull(21, m.group(1), int(m.group(2)), merged_at="2026-01-01T00:00:00Z")
-        if m
-        else Pull(21, APP, "Bot", body, merged_at="2026-01-01T00:00:00Z")
-    )
-    g.add_pull("github-access", pull)
     if fail:
         g.fail[fail] = [422]
     root = (
@@ -54,8 +48,11 @@ def notify(
         else make_repo(tmp_path / "repo", BOTH, head, commit_head=True)
     )
     sha = git(root, "rev-parse", "HEAD")
-    g.commit_pulls[("github-access", sha)] = [21]
-    r = run("cli", ["apply", "--notify", sha], root, g, monkeypatch)
+    m = re.search(r"Requested by @(\S+?):.*Request: test-org/access-requests#(\d+)", body, re.S)
+    merged: dict[str, Any] = {"merged_at": "2026-01-01T00:00:00Z", "merge_sha": sha, "state": "closed"}
+    pull = app_pull(21, m.group(1), int(m.group(2)), **merged) if m else Pull(21, APP, "Bot", body, **merged)
+    g.add_pull("github-access", pull)
+    r = run("cli", ["apply", "--notify"], root, g, monkeypatch)
     comments = [c["body"] for (repo, _), cs in g.comments.items() if repo == "access-requests" for c in cs]
     return r.code, comments, changed(g.issues)
 
@@ -114,7 +111,7 @@ def test_apply_failed(tmp_path: Path, monkeypatch: Any) -> None:
     )
     assert code == 1
     assert comments == [f"Approved in {URL}, but applying it failed. DevSecOps has been told."]
-    assert issues == {}
+    assert issues == {("access-requests", 34): {"labels": ["access-request", "apply-failed"]}}
 
 
 def test_not_a_request(tmp_path: Path, monkeypatch: Any) -> None:
@@ -130,7 +127,7 @@ def test_no_parent_commit(tmp_path: Path, monkeypatch: Any) -> None:
     ]
 
 
-def test_bad_sha_is_refused(tmp_path: Path, monkeypatch: Any) -> None:
+def test_notify_takes_no_value(tmp_path: Path, monkeypatch: Any) -> None:
     r = run("cli", ["apply", "--notify", "--upload-pack=x"], make_repo(tmp_path, BOTH), FakeGitHub(), monkeypatch)
     assert r.code == 2
 
@@ -226,3 +223,62 @@ def test_the_request_is_the_branch_not_the_description(tmp_path: Path, monkeypat
 def test_a_persons_pull_request_is_no_request(tmp_path: Path, monkeypatch: Any) -> None:
     pull = Pull(48, "cat", "User", bot_body("cat", 7), head_ref="request-7")
     assert declined(tmp_path, monkeypatch, pull, HUMAN) == ([], {})
+
+
+# ------------------------------------------------------------ no merge is ever missed
+
+
+def two_merges(tmp_path: Path, monkeypatch: Any) -> tuple[FakeGitHub, Path, str, str]:
+    """kofi's request merged, then eve's; HEAD is eve's merge. No apply ran in between."""
+    g = drift_org()
+    run("cli", ["apply"], make_repo(tmp_path / "applied", BOTH), g, monkeypatch)
+    root = make_repo(tmp_path / "repo", BOTH, {**BOTH, "teams/demo.yaml": KOFI}, commit_head=True)
+    first = git(root, "rev-parse", "HEAD")
+    eve = edit(PILOT, "    members: [eve]", "    members: []").replace("  eve: eve@example.com\n", "")
+    (root / "teams" / "pilot.yaml").write_text(eve)
+    git(root, "commit", "-qam", "eve leaves")
+    second = git(root, "rev-parse", "HEAD")
+    merged: dict[str, Any] = {"merged_at": "2026-01-01T00:00:00Z", "state": "closed"}
+    g.add_pull("github-access", app_pull(21, "kofi", 31, merge_sha=first, **merged))
+    g.add_pull("github-access", app_pull(22, "eve", 32, merge_sha=second, **merged))
+    return g, root, first, second
+
+
+def test_every_merge_since_the_last_run_is_told(tmp_path: Path, monkeypatch: Any) -> None:
+    """The run for the first merge was cancelled (GitHub keeps one pending run): the next run tells both."""
+    g, root, _, _ = two_merges(tmp_path, monkeypatch)
+    r = run("cli", ["apply", "--notify"], root, g, monkeypatch)
+    assert r.code == 0
+    told = sorted(n for (repo, n) in g.comments if repo == "access-requests")
+    assert told == [31, 32]
+    assert changed(g.issues)[("access-requests", 31)]["state"] == "closed"
+    again = run("cli", ["apply", "--notify"], root, g, monkeypatch)  # the schedule: nothing twice
+    assert [w for w in again.writes if "access-requests" in w] == []
+
+
+def test_a_merge_not_yet_applied_is_not_told(tmp_path: Path, monkeypatch: Any) -> None:
+    g, root, first, _ = two_merges(tmp_path, monkeypatch)
+    git(root, "checkout", "-q", first)  # this run applies the first merge only
+    run("cli", ["apply", "--notify"], root, g, monkeypatch)
+    assert sorted(n for (repo, n) in g.comments if repo == "access-requests") == [31]
+
+
+def test_a_failure_is_told_only_to_requests_it_concerns(tmp_path: Path, monkeypatch: Any) -> None:
+    """Applying failed for demo (kofi's request): eve's pilot request is done; kofi hears of the failure once."""
+    g, root, _, _ = two_merges(tmp_path, monkeypatch)
+    g.fail[("PUT", "/orgs/test-org/teams/demo-developers/memberships/kofi")] = [422, 422]
+    r = run("cli", ["apply", "--notify"], root, g, monkeypatch)
+    assert r.code == 1
+    assert [c["body"] for c in g.comments[("access-requests", 31)]] == [
+        f"Approved in {URL}, but applying it failed. DevSecOps has been told."
+    ]
+    assert g.comments[("access-requests", 32)][0]["body"].startswith("Done. @eve")
+    run("cli", ["apply", "--notify"], root, g, monkeypatch)  # fails again: not told twice
+    assert len(g.comments[("access-requests", 31)]) == 1
+    run("cli", ["apply", "--notify"], root, g, monkeypatch)  # works now: told it is done
+    assert g.comments[("access-requests", 31)][-1]["body"].startswith("Done. @kofi's access now")
+    assert changed(g.issues)[("access-requests", 31)] == {
+        "labels": ["access-request", "done"],
+        "state": "closed",
+        "state_reason": "completed",
+    }

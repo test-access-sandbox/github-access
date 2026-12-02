@@ -2,7 +2,7 @@
 
   python scripts/access.py check                 the rules every file must follow (no GitHub calls)
   python scripts/access.py plan [--comment-pr N] what apply would change; optionally posted on PR N
-  python scripts/access.py apply [--notify SHA]  make GitHub match the files; tell the requester
+  python scripts/access.py apply [--notify]      make GitHub match the files; tell the requesters
   python scripts/access.py declined N            PR N was closed unmerged; tell the requester why
   python scripts/access.py approval N BASE HEAD  PR N, at commit HEAD, has an approval that counts
 
@@ -29,7 +29,7 @@ from .approval import approval
 from .github import GitHubClient, Transport, path
 from .model import APPROVAL_MARK, GIT_REF, PLAN_MARK, Config, files_at, load, normalize
 from .notify import declined, notify_applied
-from .plan import apply, markdown, plan
+from .plan import apply, markdown, plan, products_of
 from .rules import check
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -58,7 +58,7 @@ def parser() -> argparse.ArgumentParser:
     pl.add_argument("--comment-pr", type=int, metavar="N", help="post the plan on pull request N")
     pl.add_argument("--base", type=git_ref, metavar="REF", help="main's commit: refuse to take over existing teams")
     ap = sub.add_parser("apply", help="make GitHub match the files")
-    ap.add_argument("--notify", type=sha, metavar="SHA", help="tell the requests merged in commit SHA")
+    ap.add_argument("--notify", action="store_true", help="tell the requests merged into HEAD that are still open")
     ap.add_argument("--base", type=git_ref, metavar="REF", help="the commit before: refuse to take over teams")
     de = sub.add_parser("declined", help="PR N was closed unmerged: tell the requester why")
     de.add_argument("pr", type=int, metavar="N")
@@ -182,12 +182,13 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
             print(text)
             summary(text)
             return 1
-        done, failed = apply(gh, the_plan)
-        text = markdown(done, the_plan.notes + [f"Failed: {f}" for f in failed], "### Applied", the_plan.held)
-        summary(text)
+        applied = apply(gh, the_plan)
+        notes = the_plan.notes + [f"Failed: {f}" for f in applied.failed]
+        summary(markdown(applied.done, notes, "### Applied", the_plan.held))
         if args.notify:
-            notify_applied(gh, cfg, files, args.notify, bool(failed), root)
-        if failed:
+            failed_products = {p for step in applied.failed_steps for p in products_of(step, files)}
+            notify_applied(gh, cfg, root, failed_products)
+        if applied.failed:
             return 1
 
     elif args.command == "declined":

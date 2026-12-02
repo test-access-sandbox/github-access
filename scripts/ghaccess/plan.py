@@ -6,6 +6,7 @@ compared without a network. Removals in additive products are not steps: they ar
 
 from __future__ import annotations
 
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -275,20 +276,48 @@ def run_step(gh: GitHubClient, step: Step, team_ids: dict[str, int]) -> None:
         team_ids[step.creates_team] = data["id"]
 
 
-def apply(gh: GitHubClient, the_plan: Plan, log: Callable[[str], None] = print) -> tuple[list[str], list[str]]:
-    """Make every change in the plan, carrying on past failures. Returns (done, failed) descriptions."""
-    done: list[str] = []
-    failed: list[str] = []
+@dataclass
+class Applied:
+    done: list[str]  # descriptions of the changes made
+    failed: list[str]  # "description: error" for each change GitHub refused
+    failed_steps: list[Step]
+
+
+def apply(gh: GitHubClient, the_plan: Plan, log: Callable[[str], None] = print) -> Applied:
+    """Make every change in the plan, carrying on past failures."""
+    out = Applied([], [], [])
     team_ids = dict(the_plan.team_ids)
     for step in the_plan.steps:
         try:
             run_step(gh, step, team_ids)
-            done.append(step.description)
+            out.done.append(step.description)
             log(f"done: {step.description}")
         except GitHubError as err:
-            failed.append(f"{step.description}: {err}")
+            out.failed.append(f"{step.description}: {err}")
+            out.failed_steps.append(step)
             log(f"FAILED: {step.description}: {err}")
-    return done, failed
+    return out
+
+
+def products_of(step: Step, files: Files) -> set[str]:
+    """The products a step changes: the product of its team or of its repository. Empty for the machinery's own
+    teams and repositories (the all-members team, the request and access repositories)."""
+    team_of = {t: str(d.get("product")) for d in files.values() for t in d.get("teams") or {}}
+    repo_of: dict[str, str] = {}
+    for d in files.values():
+        for t in (d.get("teams") or {}).values():
+            repo_of.update(dict.fromkeys(map(str, (t or {}).get("repositories") or []), str(d.get("product"))))
+        for oc in d.get("outside_collaborators") or []:
+            repo_of[str(oc.get("repository"))] = str(d.get("product"))
+    seg = [urllib.parse.unquote(x) for x in step.path.split("/")]
+    names: list[str] = []
+    if len(seg) > 3 and seg[1] == "orgs" and seg[3] == "teams":
+        names.append(team_of.get(seg[4] if len(seg) > 4 else str((step.body or {}).get("name")), ""))
+        if len(seg) > 7 and seg[5] == "repos":
+            names.append(repo_of.get(seg[7], ""))
+    elif len(seg) > 3 and seg[1] == "repos":
+        names.append(repo_of.get(seg[3], ""))
+    return {n for n in names if n}
 
 
 def markdown(steps: list[str], notes: list[str], title: str, held: list[str] | tuple[str, ...] = ()) -> str:

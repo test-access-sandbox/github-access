@@ -54,6 +54,7 @@ class Pull:
     head_ref: str = ""
     state: str = "open"
     title: str = ""
+    merge_sha: str | None = None
     head_repo: str | None = None  # owner/name of the head branch's repository; None: the same repository
     request_author: str | None = None  # opens issue N of access-requests for a `request-N` branch
 
@@ -68,6 +69,7 @@ class Pull:
                 "repo": {"full_name": self.head_repo or f"{org}/{repo}"},
             },
             "merged_at": self.merged_at,
+            "merge_commit_sha": self.merge_sha,
             "html_url": f"https://github.com/{org}/{repo}/pull/{self.number}",
             "title": self.title,
             "state": self.state,
@@ -355,10 +357,23 @@ class FakeGitHub:
         head = query.get("head", "").split(":", 1)[-1]
         found = [
             p.json(repo, self.org)
-            for (r, _), p in sorted(self.pulls.items())
-            if r == repo and p.head_ref == head and p.state == query.get("state", "open")
+            for (r, _), p in sorted(self.pulls.items(), reverse=query.get("direction") == "desc")
+            if r == repo and (p.head_ref == head or "head" not in query) and p.state == query.get("state", "open")
         ]
-        return 200, found
+        return 200, found[: int(query.get("per_page", "30"))]
+
+    def get_issues(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        want = set(filter(None, query.get("labels", "").split(",")))
+        return 200, Page(
+            [
+                dict(i, labels=[{"name": x} for x in i.get("labels", [])])
+                for (r, _), i in sorted(self.issues.items())
+                if r == repo
+                and "user" in i
+                and i.get("state") == query.get("state", "open")
+                and want <= set(i.get("labels", []))
+            ]
+        )
 
     def post_pulls(self, owner: str, repo: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         n = 1 + max([k[1] for k in self.pulls if k[0] == repo] or [0])
@@ -483,6 +498,7 @@ ROUTES: list[tuple[str, str]] = [
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)/comments", "post_comment"),
     (rf"/repos/{SEG}/{SEG}/issues/comments/(\d+)", "patch_comment"),
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)/labels", "put_labels"),
+    (rf"/repos/{SEG}/{SEG}/issues", "get_issues"),
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)", "get_issue"),
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)", "patch_issue"),
     (rf"/repos/{SEG}/{SEG}/statuses/{SEG}", "post_status"),
