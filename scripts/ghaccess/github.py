@@ -38,7 +38,7 @@ class GitHubError(RuntimeError):
 
     def __init__(self, method: str, path: str, status: int, detail: str) -> None:
         self.method, self.path, self.status, self.detail = method, path, status, detail
-        super().__init__(f"{method} {path}: HTTP {status} {detail}")
+        super().__init__(f"{method} {path}: HTTP {status} {detail}" if status else f"{method} {path}: {detail}")
 
 
 @dataclass(frozen=True)
