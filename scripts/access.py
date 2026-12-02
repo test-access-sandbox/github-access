@@ -432,6 +432,23 @@ def raised(before, after):
     return out
 
 
+def lowered(before, after):
+    """Logins whose access goes down from `before` to `after`: a repository lost or a lower level."""
+    logins = set()
+    for d in before.values():
+        logins |= set(d.get("people") or {})
+        for t in (d.get("teams") or {}).values():
+            logins |= set(t.get("members") or [])
+    return {l for l in logins
+            if any(RANK[lvl] > RANK.get(access_of(after, l).get(r), -1) for r, lvl in access_of(before, l).items())}
+
+
+def lost_admin(before, after, login):
+    """True when `login` has Admin on a repository before and not after."""
+    now = access_of(after, login)
+    return any(lvl == "admin" and now.get(r) != "admin" for r, lvl in access_of(before, login).items())
+
+
 def membership_only(a, b):
     """True when two versions of a product file differ only in who is in the teams (members and people)."""
     def strip(d):
@@ -446,7 +463,8 @@ def membership_only(a, b):
 def automatic(products, other, before, files, has_reason, gaining, pr, asked_by, pushers):
     """Why this change needs no reviewer, or "" when it does. Low risk only:
     - it changes only who is in the teams of existing product files, nothing else in the repository, and
-    - nobody's access goes up (people removed, someone leaving), or
+    - nobody's access changes, or someone leaves, or
+    - a product admin removes other people (not another admin's Admin: that needs a reviewer), or
     - a product admin adds other people at Write or lower: never themselves, never Maintain or Admin.
     Who asked is trusted only when nobody else pushed: the author of a person's pull request, or the
     "Requested by" line of a pull request only the bot has touched."""
@@ -454,12 +472,23 @@ def automatic(products, other, before, files, has_reason, gaining, pr, asked_by,
         return ""
     if not all(p in before and p in files and membership_only(before[p], files[p]) for p in products):
         return ""
-    if not gaining:
-        return "nobody's access goes up"
     author = pr["user"]["login"]
     by_bot = pr["user"].get("type") == "Bot" or author.endswith("[bot]")
     trusted = (asked_by if by_bot and not pushers else None) if by_bot else (author if pushers <= {author} else None)
-    if not trusted or trusted in gaining or not all(trusted in admins_of(before[p]) for p in products):
+    is_admin = bool(trusted) and all(trusted in admins_of(before[p]) for p in products)
+    if not gaining:
+        losing = lowered(before, files)
+        if not losing:
+            return "nobody's access changes"
+        if trusted and losing == {trusted}:
+            return f"@{trusted} leaves"
+        # An admin may remove others, but not take another admin's Admin away: that needs iam.
+        if is_admin and not any(lost_admin(before, files, l) for l in losing - {trusted}):
+            return f"admin @{trusted} removes {', '.join('@' + l for l in sorted(losing))}"
+        return ""
+    if not trusted or trusted in gaining or not is_admin:
+        return ""
+    if any(lost_admin(before, files, l) for l in lowered(before, files) - {trusted}):
         return ""
     for g in gaining:
         was = access_of(before, g)
