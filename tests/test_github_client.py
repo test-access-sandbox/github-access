@@ -208,3 +208,20 @@ def test_with_token_uses_the_other_token() -> None:
 )
 def test_path_escapes_every_segment(segments: tuple[str, ...], expected: str) -> None:
     assert path(*segments) == expected
+
+
+def test_retry_after_as_an_http_date() -> None:
+    """RFC 9110 allows a date; the clock says 1000 seconds after the epoch, the date 45 seconds later."""
+    gh, waits = client(Scripted(err(429, "slow down", retry_after="Thu, 01 Jan 1970 00:17:25 GMT"), ok({})))
+    gh.request("GET", "/x")
+    assert waits == [45.0]
+
+
+def test_retry_after_in_the_past_or_unreadable() -> None:
+    gh, waits = client(Scripted(err(429, "slow down", retry_after="Thu, 01 Jan 1970 00:00:01 GMT"), ok({})))
+    gh.request("GET", "/x")
+    assert waits == [0.0]
+    gh, waits = client(Scripted(err(429, "slow down", retry_after="soon")))
+    with pytest.raises(GitHubError, match="HTTP 429"):
+        gh.request("GET", "/x")
+    assert waits == []

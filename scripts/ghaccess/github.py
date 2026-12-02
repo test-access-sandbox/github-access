@@ -2,10 +2,13 @@
 
 One place for the token, headers, pagination, timeouts, retries and errors:
 
-- 5xx answers and network errors are retried with exponential backoff, but only for requests that are
-  safe to repeat (not POST, except GraphQL queries), so a retry never posts a comment twice.
-- Rate limits (403/429 with `Retry-After`, `x-ratelimit-remaining: 0`, or GitHub's "secondary rate limit"
-  message) are waited out when the wait is short, and reported clearly when it is not.
+- 5xx answers and network errors are retried with exponential backoff, but only for methods that are safe
+  to repeat: GET, HEAD, PUT, PATCH and DELETE, and POST only for GraphQL queries. Any other POST is sent
+  once, because GitHub may have acted on it before failing, and a second try could post a comment twice.
+- Rate limits (403/429 with `Retry-After` in seconds or as an HTTP date, `x-ratelimit-remaining: 0`, or
+  GitHub's "secondary rate limit" message) are waited out for every method, POST included, as GitHub did
+  not act on a rate-limited request, when the wait is short (MAX_WAIT), and reported clearly when it is not.
+- At most MAX_RETRIES tries after the first, for either kind.
 - Every failure is a `GitHubError`: method, path, HTTP status and the start of GitHub's answer. The token
   is never part of an error, a log line or `repr()`.
 
@@ -14,6 +17,7 @@ The network is reached through a `Transport`, so tests pass a fake GitHub instea
 
 from __future__ import annotations
 
+import email.utils
 import json
 import re
 import time
@@ -219,7 +223,9 @@ class GitHubClient:
         h = resp.headers
         if resp.status in (403, 429):
             if "retry-after" in h:
-                wait = float(h["retry-after"])
+                wait = self._retry_after(h["retry-after"])
+                if wait is None:
+                    return None
             elif h.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in h:
                 wait = max(0.0, float(h["x-ratelimit-reset"]) - self._clock()) + 1
             elif b"secondary rate limit" in resp.body.lower():
@@ -230,6 +236,17 @@ class GitHubClient:
         if resp.status >= 500 and retryable:
             return 2.0**attempt
         return None
+
+    def _retry_after(self, value: str) -> float | None:
+        """`Retry-After` as seconds, or as an HTTP date (RFC 9110); None when it is neither."""
+        value = value.strip()
+        if value.isdigit():
+            return float(value)
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        return max(0.0, when.timestamp() - self._clock())
 
     # ------------------------------------------------------------ helpers
 
