@@ -658,8 +658,15 @@ def main():
                 try:
                     before = files_at(f"{sha}^1")
                     changed = sorted(raised(before, files) | lowered(before, files))
+                    # Additive products hold removals: the file changes, GitHub keeps the old access.
+                    kept = {}
+                    for path, d in before.items():
+                        if mode_of(files.get(path, d)) != "additive":
+                            continue
+                        for l in lowered({path: d}, {path: files.get(path, {"teams": {}})}):
+                            kept.setdefault(d.get("product", path), []).append(l)
                 except subprocess.CalledProcessError:
-                    changed = [login] if login else []
+                    changed, kept = ([login] if login else []), {}
                 if changed and changed != [login]:   # someone asked for other people: one line each
                     lines = []
                     for c in changed:
@@ -676,6 +683,11 @@ def main():
                             f"Approved in {pr['html_url']}.")
                 else:
                     text = f"Done. @{login} no longer has access through any product team. Approved in {pr['html_url']}."
+                if kept:
+                    text += "\n\n" + "\n".join(
+                        f"`{p}` is in additive mode, so removals are held: {', '.join('@' + l for l in sorted(ls))} "
+                        f"{'keeps' if len(ls) == 1 else 'keep'} their current access in GitHub until `{p}` moves to enforce."
+                        for p, ls in sorted(kept.items()))
                 tell(cfg, number, text, close_as="completed", label="done")
         if failed:
             sys.exit(1)
