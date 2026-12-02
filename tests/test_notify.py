@@ -203,6 +203,7 @@ def declined(
     g = FakeGitHub("test-org")
     g.add_team("iam", None, {"godc": "MEMBER"})
     pull.files = pull.files or ["teams/demo.yaml"]  # demo's admins: ann and bob
+    pull.closed_by = pull.closed_by or "bob"
     g.add_pull("github-access", pull)
     g.comments[("github-access", pull.number)] = list(comments)
     run("cli", ["declined", str(pull.number)], make_repo(tmp_path, BOTH), g, monkeypatch)
@@ -385,3 +386,29 @@ def test_a_notice_is_never_posted_twice(tmp_path: Path, monkeypatch: Any) -> Non
     assert len(said(g, 31)) == 1
     assert changed(g.issues)[("access-requests", 31)]["state"] == "closed"
     assert g.comments[("access-requests", 31)][-1]["body"].startswith("<!-- access-notify 21 done -->\n")
+
+
+@pytest.mark.parametrize("closer", ["bob", "godc", "kofi"])
+def test_a_request_is_declined_by_a_decider_or_withdrawn_by_its_requester(
+    tmp_path: Path, monkeypatch: Any, closer: str
+) -> None:
+    said_, issues = declined(tmp_path, monkeypatch, app_pull(41, "kofi", 51, closed_by=closer), HUMAN)
+    assert len(said_) == 1
+    assert issues[("access-requests", 51)]["state"] == "closed"
+
+
+def test_someone_else_closing_it_decides_nothing(tmp_path: Path, monkeypatch: Any) -> None:
+    """cat can close pull requests here (Triage) but is not demo's admin, the backup team or the requester."""
+    g = FakeGitHub("test-org")
+    g.add_team("iam", None, {"godc": "MEMBER"})
+    pull = app_pull(41, "kofi", 51, files=["teams/demo.yaml"], closed_by="cat", state="closed")
+    g.add_pull("github-access", pull)
+    r = run("cli", ["declined", "41"], make_repo(tmp_path, BOTH), g, monkeypatch)
+    assert r.code == 0
+    assert said(g) == []
+    assert changed(g.issues) == {}
+    assert g.pulls[("github-access", 41)].state == "open"
+    assert g.comments[("github-access", 41)][-1]["body"] == (
+        "Closed by @cat, who can't decide this request: only the product's admins, the `iam` team or the "
+        "requester can. I reopened it."
+    )

@@ -27,7 +27,8 @@ on the next run.
    tell. Each notice is posted once, even when a run fails half way.
 
 Closing a pull request with a comment declines it: the requester sees the latest comment of a product admin or
-of the backup team.
+of the backup team. Only they, or the requester withdrawing, can close a request this way: when anyone else
+closes the pull request, it is reopened with a comment saying so, and the request stays open.
 
 Who asked is never read from text anyone can edit. For the App's pull requests it is the author of request
 issue `<N>` (from the branch name), read through the API, once the App's own comment on that issue names the

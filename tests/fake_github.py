@@ -59,6 +59,7 @@ class Pull:
     request_author: str | None = None  # opens issue N of access-requests for a `request-N` branch
     updated_at: str = "2026-01-01T00:00:00Z"
     base_ref: str = "main"
+    closed_by: str | None = None
     linked: bool = True  # the App's comment on that issue names this pull request, as the bot leaves it
 
     def json(self, repo: str, org: str) -> dict[str, Any]:
@@ -412,6 +413,7 @@ class FakeGitHub:
         p = self._pull(repo, n)
         assert p
         p.title, p.body = body.get("title", p.title), body.get("body", p.body)
+        p.state = body.get("state", p.state)
         return 200, p.json(repo, self.org)
 
     def get_pull_files(self, owner: str, repo: str, n: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
@@ -468,6 +470,10 @@ class FakeGitHub:
         return 200, [{"name": x} for x in body["labels"]]
 
     def get_issue(self, owner: str, repo: str, n: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        pull = self.pulls.get((repo, int(n)))
+        if pull is not None:  # a pull request is an issue too
+            closer = {"login": pull.closed_by} if pull.closed_by else None
+            return 200, {"number": pull.number, "pull_request": {}, "closed_by": closer}
         issue = self.issues.get((repo, int(n)))
         if not issue or "user" not in issue:
             return 404, {"message": "Not Found"}

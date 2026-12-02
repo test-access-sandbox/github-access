@@ -235,13 +235,28 @@ def declined(gh: GitHubClient, cfg: Config, files: Files, n: int) -> None:
     pr = gh.get(path("repos", org, repo, "pulls", n))
     if pr.get("merged_at"):
         return
-    number, _ = request_of(gh, cfg, pr)
+    number, requester = request_of(gh, cfg, pr)
     if not number:
         return
     changed = {f["filename"] for f in gh.paginate(path("repos", org, repo, "pulls", n, "files"))}
     deciders = {m for p in changed if p in files for m in admins_of(files[p])}
     if cfg.get("backup_team"):
         deciders |= {login_of(m) for m in gh.paginate(path("orgs", org, "teams", cfg["backup_team"], "members"))}
+    # Only someone who may decide, or the requester withdrawing, closes a request. Anyone else who can close pull
+    # requests here (Triage) is told so, the pull request is reopened, and the request stays open.
+    closer = login_of((gh.get(path("repos", org, repo, "issues", n)) or {}).get("closed_by"))
+    if not closer or closer not in deciders | {requester}:
+        reopened = gh.request("PATCH", path("repos", org, repo, "pulls", n), {"state": "open"}, ok=(422,))
+        again = "I reopened it." if reopened.status != 422 else "It could not be reopened: open a new request."
+        gh.request(
+            "POST",
+            path("repos", org, repo, "issues", n, "comments"),
+            {
+                "body": f"Closed by @{closer or 'an unknown account'}, who can't decide this request: only the "
+                f"product's admins, the `{cfg.get('backup_team')}` team or the requester can. {again}"
+            },
+        )
+        return
     # Comments have created_at; reviews have submitted_at instead.
     said = [
         (c.get("created_at") or c.get("submitted_at") or "", login_of(c.get("user")), c.get("body") or "")

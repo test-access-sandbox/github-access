@@ -34,9 +34,10 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           # Only what this needs: read the pull request here and who may decide it (the backup team's
-          # members), and comment on and close the request.
+          # members), comment on and close the request, and reopen the pull request when whoever closed it
+          # can't decide it.
           repositories: ${{ github.event.repository.name }},${{ vars.REQUEST_REPO || 'access-requests' }}
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-issues: write
           permission-members: read
 
