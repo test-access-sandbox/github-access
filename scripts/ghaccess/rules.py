@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import os
 
-from .model import EMAIL, LEVEL, LOGIN, MAX_MEMBERS, MODES, RANK, Config, Files, admins_of, mode_of
+from .model import EMAIL, LEVEL, LOGIN, MAX_MEMBERS, MODES, RANK, REPO, TEAM, Config, Files, admins_of, mode_of
 
 
 def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list[str]:
@@ -34,6 +34,9 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
         if mode_of(d) not in MODES:
             e(f"`mode:` must be one of {', '.join(MODES)}")
         infra = set(d.get("infrastructure") or [])
+        for r in sorted(map(str, infra)):
+            if not REPO.match(r):
+                e(f"`{r}` is not a repository name")
         teams = d.get("teams") or {}
         if p not in teams:
             e(f"needs the product team `{p}`")
@@ -46,6 +49,8 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
                 e(f"{where}: this name is kept for the all-members team")
             if name != p and not name.startswith(p + "-"):
                 e(f"{where}: the name must start with `{p}-`")
+            if not TEAM.match(str(name)):
+                e(f"{where}: the name may only use lowercase letters, digits and hyphens")
             if name in team_files:
                 e(f"{where}: also declared in {team_files[name]}")
             team_files[name] = path
@@ -76,12 +81,18 @@ def check(cfg: Config, files: Files, today: datetime.date | None = None) -> list
             if writes_infra and RANK[LEVEL[perm]] >= RANK["push"] and perm not in ("maintain", "admin"):
                 e(f"{where}: developers only read infrastructure ({', '.join(writes_infra)})")
             for r in repos:
+                if not REPO.match(str(r)):
+                    e(f"{where}: `{r}` is not a repository name")
                 repo_files.setdefault(r, set()).add(path)
         for oc in d.get("outside_collaborators") or []:
             who = f"outside collaborator {oc.get('login')}"
             for key in ("login", "repository", "permission", "sponsor", "reason", "expires"):
                 if not oc.get(key):
                     e(f"{who}: needs `{key}`")
+            if oc.get("login") and not LOGIN.match(str(oc["login"])):
+                e(f"{who}: `{oc['login']}` is not a GitHub login")
+            if oc.get("repository") and not REPO.match(str(oc["repository"])):
+                e(f"{who}: `{oc['repository']}` is not a repository name")
             if oc.get("permission") not in ("read", "triage", "write"):
                 e(f"{who}: write at most")
             if oc.get("sponsor") and oc["sponsor"] not in people:

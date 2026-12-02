@@ -104,3 +104,57 @@ def test_expiry_uses_today() -> None:
 def test_additive_is_the_default_mode() -> None:
     assert "mode" not in yaml.safe_load(PILOT)
     assert errors(pilot=PILOT) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            "  ann: ann@example.com",
+            "  ann: '[ann@example.com]'",
+            "teams/demo.yaml: ann needs a work email under people",
+        ),
+        ("  ann: ann@example.com", "  ann: a#b@example.com", "teams/demo.yaml: ann needs a work email under people"),
+        ("  ann: ann@example.com", "  ann: ann@localhost", "teams/demo.yaml: ann needs a work email under people"),
+        (
+            "    repositories: [demo-api, demo-web]",
+            "    repositories: [demo-api, demo-web, ../x]",
+            "teams/demo.yaml: team demo-developers: `../x` is not a repository name",
+        ),
+        (
+            "    repositories: [demo-api, demo-web]",
+            "    repositories: [demo-api, demo-web, '..']",
+            "teams/demo.yaml: team demo-developers: `..` is not a repository name",
+        ),
+        (
+            "infrastructure: [demo-infra]",
+            "infrastructure: [demo-infra, a/b]",
+            "teams/demo.yaml: `a/b` is not a repository name",
+        ),
+        (
+            "  demo-developers:\n    parent: demo",
+            "  demo-Developers:\n    parent: demo",
+            "teams/demo.yaml: team demo-Developers: the name may only use lowercase letters, digits and hyphens",
+        ),
+        (
+            "  - login: bob-ext",
+            "  - login: bob/ext",
+            "teams/demo.yaml: outside collaborator bob/ext: `bob/ext` is not a GitHub login",
+        ),
+        (
+            "    repository: demo-web",
+            "    repository: demo-web?x=1",
+            "teams/demo.yaml: outside collaborator dave-ext: `demo-web?x=1` is not a repository name",
+        ),
+    ],
+)
+def test_names_that_reach_api_paths(old: str, new: str, message: str) -> None:
+    """Hardening: logins, emails, team and repository names are checked before any of them reaches GitHub."""
+    errs = errors(demo=edit(DEMO, old, new), pilot=PILOT)
+    assert message in errs, errs
+
+
+def test_ordinary_names_pass() -> None:
+    demo = edit(DEMO, "  ann: ann@example.com", "  ann: first.last+tag@mail.amalitech.com")
+    demo = edit(demo, "infrastructure: [demo-infra]", "infrastructure: [demo-infra, Demo_Repo.v2]")
+    assert errors(demo=demo, pilot=PILOT) == []

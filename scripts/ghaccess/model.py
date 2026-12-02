@@ -26,7 +26,11 @@ MODES = ("additive", "enforce")
 PLAN_MARK = "<!-- access-plan -->"
 APPROVAL_MARK = "<!-- access-approval -->"
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# A plain address: no quotes, brackets, `#` or `:`, so it is a plain YAML scalar and safe in any message.
+EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
+# Names that go into API paths. GitHub's own limits; `.` and `..` are never repository names.
+REPO = re.compile(r"^(?!\.\.?$)[A-Za-z0-9._-]{1,100}$")
+TEAM = re.compile(r"^[a-z0-9][a-z0-9-]*$")  # the name is also the team's slug, so: lowercase, digits, hyphens
 GIT_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./^~-]*$")  # HEAD, a SHA, SHA^1: never an option
 
 
