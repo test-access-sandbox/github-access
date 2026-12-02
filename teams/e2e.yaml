@@ -1,0 +1,40 @@
+# teams/e2e.yaml
+product: e2e
+description: E2E test product, safe to remove
+
+# How apply treats this product: additive (add only) or enforce (also remove what is not declared).
+mode: additive
+
+# Repositories that developers may only read.
+infrastructure: []
+
+# PEOPLE: everyone named in this file, with their work email, written once.
+people:
+  edward-obeng: asta@example.com
+
+# TEAMS: each GitHub team by its full name, what it reaches, and who is in it.
+teams:
+  e2e:  # parent: read on every repository
+    permission: read
+    repositories: [e2e-api]
+    members: []
+
+  e2e-developers:
+    parent: e2e
+    permission: write
+    repositories: [e2e-api]
+    members: []
+
+  e2e-maintainers:  # 1 to 3
+    parent: e2e
+    permission: maintain
+    repositories: [e2e-api]
+    members: []
+
+  e2e-admins:  # 2 at most; they approve changes to this file
+    parent: e2e
+    permission: admin
+    repositories: [e2e-api]
+    members: [edward-obeng]
+
+outside_collaborators: []   # the only direct grants: write at most, with sponsor, reason, expires
