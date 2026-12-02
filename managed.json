@@ -1,6 +1,7 @@
 {
  "teams": [
   "e2e",
+  "e2e-admins",
   "pilot",
   "pilot-admins",
   "pilot-developers",
