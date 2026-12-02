@@ -1,19 +1,31 @@
-# On every pull request: check the rules, then post what merging it would change in GitHub.
+# On every pull request: check the rules on its team files, then post what merging it would change in GitHub.
+# `pull_request_target`: the workflow and the scripts are main's, never the pull request's (see README,
+# "Settings in GitHub"). The pull request's own code is tested by tests.yml, without secrets.
 name: checks
 on:
-  pull_request:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] main's code only; the PR gives teams/ YAML data
+    types: [opened, synchronize, reopened]
     branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   checks:
+    # Pull requests from forks never pass: no secrets for them.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment only, which allows `main` and nothing else. This
+    # job runs from main (pull_request_target), so a workflow changed in a pull request or pushed to a branch
+    # can never reach the key.
+    environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
+    timeout-minutes: 15
     steps:
-      # main's scripts with the pull request's team files: a pull request can't change the code that checks it
-      # or run its own code with the App's token.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # main as it is now, not base.sha: GitHub doesn't move base.sha when main moves, so an older
           # pull request would be judged by old scripts and compared with an old main.
@@ -21,24 +33,40 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: The pull request's team files, with main's scripts
-        run: |
-          git fetch --quiet origin ${{ github.event.pull_request.head.sha }}
-          rm -rf teams && git checkout ${{ github.event.pull_request.head.sha }} -- teams
+      - run: pip install --quiet --require-hashes -r requirements.txt
 
-      - run: pip install --quiet pyyaml
+      # Only the pull request's teams/ (YAML data, read with safe_load), on top of main. Nothing from the pull
+      # request runs. The fetch authenticates once, with this run's read-only token, and keeps nothing on disk.
+      # pr-files reads the files as blobs, not with git checkout: no .gitattributes, filter or link applies.
+      - name: The pull request's team files, with main's scripts
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $HEAD_SHA"; exit 1; }
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch --quiet origin "$HEAD_SHA"
+          python scripts/access.py pr-files "$HEAD_SHA"
 
       - name: Check the rules
         run: python scripts/access.py check
-
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # Every repository of the installation (the plan reads the access of each one the files manage), but
+          # only reading: org members and teams, and each repository's teams, collaborators and invitations.
+          # Writing: the plan comment on this pull request.
+          permission-members: read
+          permission-administration: read
+          permission-pull-requests: write
+          permission-issues: write
 
       - name: Preview the changes in GitHub
-        run: python scripts/access.py plan --comment-pr ${{ github.event.pull_request.number }}
+        # --base HEAD: main. A new team that already exists in GitHub is refused unless adopt_teams names it.
+        run: python scripts/access.py plan --base HEAD --comment-pr "$PR_NUMBER"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

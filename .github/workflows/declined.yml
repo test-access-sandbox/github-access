@@ -1,7 +1,7 @@
 # A request's pull request was closed without merging: tell the requester why, and close the request.
 name: declined
 on:
-  pull_request:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] main's code only; nothing from the PR is checked out
     types: [closed]
     branches: [main]
 
@@ -10,23 +10,40 @@ permissions:
 
 jobs:
   declined:
-    if: github.event.pull_request.merged == false
+    if: >-
+      github.event.pull_request.merged == false
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment only, which allows `main` and nothing else. This
+    # job runs from main (pull_request_target), so a workflow changed in a pull request or pushed to a branch
+    # can never reach the key.
+    environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
+          persist-credentials: false
 
-      - run: pip install --quiet pyyaml
+      - run: pip install --quiet --require-hashes -r requirements.txt
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # Only what this needs: read the pull request here and who may decide it (the backup team's
+          # members), comment on and close the request, and reopen the pull request when whoever closed it
+          # can't decide it.
+          repositories: ${{ github.event.repository.name }},${{ vars.REQUEST_REPO || 'access-requests' }}
+          permission-pull-requests: write
+          permission-issues: write
+          permission-members: read
 
       - name: Tell the requester
-        run: python scripts/access.py declined ${{ github.event.pull_request.number }}
+        run: python scripts/access.py declined "$PR_NUMBER"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

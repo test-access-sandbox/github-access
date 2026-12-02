@@ -1,0 +1,8 @@
+# Kept a release behind the newest where that release is under two weeks old.
+PyYAML==6.0.3
+pytest==9.2.0
+mypy==2.4.1
+ruff==0.17.4
+types-PyYAML==6.0.12.20261111
+librt<0.17.0
+packaging<26.4

@@ -1,0 +1,38 @@
+# Settings for the development tools only: the scripts are not installed, they run as `python scripts/...`.
+[project]
+name = "github-access"
+version = "0"
+description = "Teams and repository access declared as code"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts", "tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["scripts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "SIM", "C4", "RUF", "PT"]
+ignore = [
+    "S603",  # subprocess with a list of arguments: git and python are called without a shell
+    "S607",  # `git` found on PATH, as on every runner
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ghaccess"]
+known-local-folder = ["fake_github", "helpers"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+mypy_path = ["scripts", "tests"]
+files = ["scripts", "tests"]
+explicit_package_bases = true
+warn_unreachable = true

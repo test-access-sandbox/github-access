@@ -18,21 +18,48 @@ concurrency:
 jobs:
   apply:
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment only, which allows `main` and nothing else.
+    environment: ${{ vars.APP_ENVIRONMENT || 'access-bot' }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 2   # the merge's parent: who the change was for
+          fetch-depth: 0   # every merge since the last run: who each change was for
+          persist-credentials: false
 
-      - run: pip install --quiet pyyaml
+      - run: pip install --quiet --require-hashes -r requirements.txt
 
-      - uses: actions/create-github-app-token@v1
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
         id: app
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # Every repository of the installation: this changes the org's teams and the access of every repository
+          # the files manage. Only what that takes: teams and their members, repository access, reading merged
+          # pull requests here, and telling the requests.
+          permission-members: write
+          permission-administration: write
+          permission-pull-requests: read
+          permission-issues: write
 
+      # A second token, for this repository only: read and move the tag that marks the commit last applied in
+      # full (config.yaml `applied_tag`). Every run compares the files with that commit, so a team that already
+      # exists in GitHub and is new to the files is never taken over, whatever started the run.
+      - uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
+        id: tag
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # Every run tells each request whose pull request is merged into this commit and is still open, so a
+      # run GitHub cancelled (it keeps one pending run) is caught up by the next one, the schedule included.
       - name: Apply
-        run: python scripts/access.py apply ${{ github.event_name == 'push' && format('--notify {0}', github.sha) || '' }}
+        run: python scripts/access.py apply --notify
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          APPLIED_TOKEN: ${{ steps.tag.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}

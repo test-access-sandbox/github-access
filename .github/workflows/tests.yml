@@ -1,0 +1,31 @@
+# On every pull request: the pull request's own code, for changes to scripts/: tests, lint and types.
+# A plain `pull_request` run: no secrets, no App token, no environment, a read-only GITHUB_TOKEN not kept on disk.
+name: tests
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - run: pip install --quiet --require-hashes -r requirements-dev.txt
+
+      - name: Lint
+        run: |
+          python -m ruff check .
+          python -m ruff format --check .
+
+      - name: Types
+        run: python -m mypy
+
+      - name: Tests
+        run: python -m pytest
