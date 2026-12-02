@@ -674,16 +674,28 @@ def main():
                         by_level = {}
                         for r, l in sorted(got.items()):
                             by_level.setdefault(WORD[l], []).append(f"`{r}`")
-                        lines.append(f"- @{c}: " + ("; ".join(f"{w} on {', '.join(rs)}" for w, rs in by_level.items())
-                                                    if got else "no access through any product team"))
+                        held_in = [p for p, ls in kept.items() if c in ls]
+                        if got:
+                            now = "; ".join(f"{w} on {', '.join(rs)}" for w, rs in by_level.items())
+                        elif held_in:
+                            now = (f"removed from {', '.join(f'`{p}`' for p in held_in)} in the file; keeps their current "
+                                   f"GitHub access until it moves to enforce (additive mode)")
+                        else:
+                            now = "no access through any product team"
+                        lines.append(f"- @{c}: {now}")
                     text = "Done. Access now, through their teams:\n\n" + "\n".join(lines) + f"\n\nApproved in {pr['html_url']}."
                 elif (got := access_of(files, login) if login else {}):
                     rows = "\n".join(f"| `{r}` | {WORD[l]} |" for r, l in sorted(got.items()))
                     text = (f"Done. @{login}'s access now, through their teams:\n\n| Repository | Access |\n| --- | --- |\n{rows}\n\n"
                             f"Approved in {pr['html_url']}.")
+                elif any(login in ls for ls in kept.values()):
+                    text = (f"Done. @{login} is removed in the file, but keeps their current GitHub access until "
+                            f"{', '.join(f'`{p}`' for p, ls in kept.items() if login in ls)} moves to enforce (additive mode). "
+                            f"Approved in {pr['html_url']}.")
+                    kept = {}
                 else:
                     text = f"Done. @{login} no longer has access through any product team. Approved in {pr['html_url']}."
-                if kept:
+                if kept and not (changed and changed != [login]):
                     text += "\n\n" + "\n".join(
                         f"`{p}` is in additive mode, so removals are held: {', '.join('@' + l for l in sorted(ls))} "
                         f"{'keeps' if len(ls) == 1 else 'keep'} their current access in GitHub until `{p}` moves to enforce."
