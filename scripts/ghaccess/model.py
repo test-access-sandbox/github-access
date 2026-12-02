@@ -78,7 +78,7 @@ def _low(value: Any) -> Any:
     return value.lower() if isinstance(value, str) else value
 
 
-def files_at(root: str, ref: str) -> Files:
+def files_at(root: str, ref: str, *, normalized: bool = True) -> Files:
     """The product files as they are at a git ref, e.g. the pull request's base, with logins normalized.
 
     Raises subprocess.CalledProcessError when git can't read the ref (e.g. a commit with no parent).
@@ -89,7 +89,7 @@ def files_at(root: str, ref: str) -> Files:
     for name in _git(root, "ls-tree", "--name-only", ref, "teams/").split():
         if name.endswith(".yaml"):
             out[name] = yaml.safe_load(_git(root, "show", f"{ref}:{name}")) or {}
-    return normalize(out)
+    return normalize(out) if normalized else out
 
 
 ADMINS_LEVELS = ("read", "triage", "write")  # what product admins may get on the access repository

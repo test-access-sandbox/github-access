@@ -2,16 +2,31 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from fake_github import FakeGitHub, Pull
-from helpers import BOTH, DEMO, PILOT, bot_body, drift_org, edit, git, join, make_repo, run
+from helpers import APP, BOTH, DEMO, PILOT, app_pull, bot_body, drift_org, edit, git, join, make_repo, run
 
 KOFI = join(DEMO, "    members: [cat, ghost]", "kofi")
 URL = "https://github.com/test-org/github-access/pull/21"
+
+
+def changed(issues: dict[Any, Any]) -> dict[Any, Any]:
+    """What the scripts changed on request issues: labels beyond `access-request`, state, state_reason."""
+    out = {}
+    for k, v in issues.items():
+        got = {f: v[f] for f in ("labels", "state", "state_reason") if f in v}
+        if got.get("labels") == ["access-request"]:
+            del got["labels"]
+        if got.get("state") == "open":
+            del got["state"]
+        if got:
+            out[k] = got
+    return out
 
 
 def notify(
@@ -24,7 +39,13 @@ def notify(
 ) -> tuple[int | str, list[str], dict[Any, Any]]:
     g = drift_org()
     run("cli", ["apply"], make_repo(tmp_path / "applied", BOTH), g, monkeypatch)
-    g.add_pull("github-access", Pull(21, "access-bot[bot]", "Bot", body, merged_at="2026-01-01T00:00:00Z"))
+    m = re.search(r"Requested by @(\S+?):.*Request: test-org/access-requests#(\d+)", body, re.S)
+    pull = (
+        app_pull(21, m.group(1), int(m.group(2)), merged_at="2026-01-01T00:00:00Z")
+        if m
+        else Pull(21, APP, "Bot", body, merged_at="2026-01-01T00:00:00Z")
+    )
+    g.add_pull("github-access", pull)
     if fail:
         g.fail[fail] = [422]
     root = (
@@ -36,7 +57,7 @@ def notify(
     g.commit_pulls[("github-access", sha)] = [21]
     r = run("cli", ["apply", "--notify", sha], root, g, monkeypatch)
     comments = [c["body"] for (repo, _), cs in g.comments.items() if repo == "access-requests" for c in cs]
-    return r.code, comments, g.issues
+    return r.code, comments, changed(g.issues)
 
 
 def test_one_person_joins(tmp_path: Path, monkeypatch: Any) -> None:
@@ -146,11 +167,11 @@ def declined(
     g.comments[("github-access", pull.number)] = list(comments)
     run("cli", ["declined", str(pull.number)], make_repo(tmp_path, BOTH), g, monkeypatch)
     said = [c["body"] for (repo, _), cs in g.comments.items() if repo == "access-requests" for c in cs]
-    return said, g.issues
+    return said, changed(g.issues)
 
 
 def test_declined_quotes_the_latest_human_comment(tmp_path: Path, monkeypatch: Any) -> None:
-    said, issues = declined(tmp_path, monkeypatch, Pull(41, "access-bot[bot]", "Bot", bot_body("kofi", 51)), HUMAN)
+    said, issues = declined(tmp_path, monkeypatch, app_pull(41, "kofi", 51), HUMAN)
     assert said == ["Declined by @bob in https://github.com/test-org/github-access/pull/41:\n\n> Agree."]
     assert issues == {
         ("access-requests", 51): {
@@ -162,16 +183,14 @@ def test_declined_quotes_the_latest_human_comment(tmp_path: Path, monkeypatch: A
 
 
 def test_declined_without_a_reason(tmp_path: Path, monkeypatch: Any) -> None:
-    said, _ = declined(tmp_path, monkeypatch, Pull(42, "access-bot[bot]", "Bot", bot_body("kofi", 52)), HUMAN[:1])
+    said, _ = declined(tmp_path, monkeypatch, app_pull(42, "kofi", 52), HUMAN[:1])
     assert said == [
         "Declined in https://github.com/test-org/github-access/pull/42 with no reason given. "
         "Ask the product's admins, or open a new request."
     ]
 
 
-@pytest.mark.parametrize(
-    "pull", [Pull(43, "b[bot]", "Bot", bot_body("kofi", 53), merged_at="x"), Pull(44, "cat", "User", "Reason: x")]
-)
+@pytest.mark.parametrize("pull", [app_pull(43, "kofi", 53, merged_at="x"), Pull(44, "cat", "User", "Reason: x")])
 def test_declined_does_nothing_for_merged_or_non_requests(tmp_path: Path, monkeypatch: Any, pull: Pull) -> None:
     assert declined(tmp_path, monkeypatch, pull, HUMAN) == ([], {})
 
@@ -184,12 +203,26 @@ def test_declined_with_a_review(tmp_path: Path, monkeypatch: Any) -> None:
         "state": "COMMENTED",
         "submitted_at": "2026-01-09T00:00:00Z",
     }
-    said, _ = declined(tmp_path, monkeypatch, Pull(45, "b[bot]", "Bot", bot_body("kofi", 55), reviews=[review]), HUMAN)
+    said, _ = declined(tmp_path, monkeypatch, app_pull(45, "kofi", 55, reviews=[review]), HUMAN)
     assert said == ["Declined by @ann in https://github.com/test-org/github-access/pull/45:\n\n> No."]
 
 
 def test_declined_multi_line_reason_is_quoted(tmp_path: Path, monkeypatch: Any) -> None:
-    said, _ = declined(tmp_path, monkeypatch, Pull(46, "b[bot]", "Bot", bot_body("kofi", 56)), HUMAN[:2])
+    said, _ = declined(tmp_path, monkeypatch, app_pull(46, "kofi", 56), HUMAN[:2])
     assert said == [
         "Declined by @ann in https://github.com/test-org/github-access/pull/46:\n\n> Not needed\n> second line"
     ]
+
+
+def test_the_request_is_the_branch_not_the_description(tmp_path: Path, monkeypatch: Any) -> None:
+    """The description names request #7; the App's branch is request-51: #51 is told, #7 never."""
+    pull = app_pull(47, "kofi", 51)
+    pull.body = bot_body("mal", 7) + "\n\nRequest: test-org/access-requests#7"
+    said, issues = declined(tmp_path, monkeypatch, pull, HUMAN)
+    assert len(said) == 1
+    assert list(issues) == [("access-requests", 51)]
+
+
+def test_a_persons_pull_request_is_no_request(tmp_path: Path, monkeypatch: Any) -> None:
+    pull = Pull(48, "cat", "User", bot_body("cat", 7), head_ref="request-7")
+    assert declined(tmp_path, monkeypatch, pull, HUMAN) == ([], {})

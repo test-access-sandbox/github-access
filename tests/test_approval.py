@@ -9,15 +9,18 @@ import pytest
 
 from fake_github import FakeGitHub, Pull
 from helpers import (
+    APP,
     BOT_COMMITS,
     BOTH,
     DEMO,
     DEMO_NO_OUTSIDE,
     PILOT,
     Result,
+    app_pull,
     bot_body,
     drift_org,
     edit,
+    git,
     join,
     make_repo,
     run,
@@ -27,7 +30,6 @@ NOC = {**BOTH, "teams/demo.yaml": DEMO_NO_OUTSIDE}
 KOFI = join(DEMO_NO_OUTSIDE, "    members: [cat, ghost]", "kofi")
 EVE_DEV = join(DEMO_NO_OUTSIDE, "    members: [cat, ghost]", "eve")
 CAT_MAINT = edit(DEMO_NO_OUTSIDE, "    members: [dan]", "    members: [dan, cat]")
-STATUS = {"STATUS_TOKEN": "status-token"}
 
 
 def matched_org(tmp_path: Path, monkeypatch: Any) -> FakeGitHub:
@@ -43,19 +45,24 @@ def approve(
     monkeypatch: Any,
     head: dict[str, str],
     pull: Pull,
-    env: dict[str, str] | None = None,
+    status: bool = True,
     base: dict[str, str] = NOC,
 ) -> tuple[Result, FakeGitHub]:
+    """Judge `pull` at its head commit (the `head` files, committed on top of `base`), as approval.yml does."""
     g = matched_org(tmp_path, monkeypatch)
+    root = make_repo(tmp_path / "repo", base, head, commit_head=True)
+    sha = git(root, "rev-parse", "HEAD")
+    pull.head_sha = sha
+    for rv in pull.reviews:
+        rv.setdefault("commit_id", sha)
     g.add_pull("github-access", pull)
-    root = make_repo(tmp_path / "repo", base, head)
-    return run(
-        "cli", ["approval", str(pull.number), "HEAD"], root, g, monkeypatch, env=env if env is not None else STATUS
-    ), g
+    argv = ["approval", str(pull.number), "HEAD~1", sha] + (["--status"] if status else [])
+    return run("cli", argv, root, g, monkeypatch), g
 
 
 def bot_pull(n: int, who: str, **kw: Any) -> Pull:
-    return Pull(n, "access-bot[bot]", "Bot", bot_body(who), files=["teams/demo.yaml"], commits=BOT_COMMITS, **kw)
+    kw.setdefault("files", ["teams/demo.yaml"])
+    return app_pull(n, who, **kw)
 
 
 WAITING_KOFI = """\
@@ -73,7 +80,7 @@ WAITING_KOFI = """\
 
 def test_waiting_for_an_admin(tmp_path: Path, monkeypatch: Any) -> None:
     r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": KOFI}, bot_pull(11, "kofi"))
-    assert r.code == 0
+    assert r.code == 0, r
     assert r.out == WAITING_KOFI
     assert r.summary == WAITING_KOFI
     assert g.comments[("github-access", 11)][0]["body"] == "<!-- access-approval -->\n" + WAITING_KOFI.rstrip()
@@ -82,17 +89,18 @@ def test_waiting_for_an_admin(tmp_path: Path, monkeypatch: Any) -> None:
         {
             "context": "independent-approval",
             "description": "Waiting for an approval that counts (see comment)",
-            "sha": "headsha",
+            "sha": g.pulls[("github-access", 11)].head_sha,
             "state": "failure",
             "target_url": "https://github.com/test-org/github-access/actions/runs/123",
         }
     ]
 
 
-def test_status_is_posted_with_the_status_token_only(tmp_path: Path, monkeypatch: Any) -> None:
+def test_status_is_posted_with_the_app_token(tmp_path: Path, monkeypatch: Any) -> None:
+    """Branch protection requires the status from the access App, so a workflow's GITHUB_TOKEN can't fake it."""
     _, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": KOFI}, bot_pull(11, "kofi"))
-    assert [c.token for c in g.calls if "/statuses/" in c.path] == ["status-token"]
-    assert {c.token for c in g.calls if "/statuses/" not in c.path} == {"app-token"}
+    assert {c.token for c in g.calls} == {"app-token"}
+    assert len(g.statuses) == 1
 
 
 def test_admin_approval_passes(tmp_path: Path, monkeypatch: Any) -> None:
@@ -159,7 +167,7 @@ def test_other_files_need_the_backup_team(tmp_path: Path, monkeypatch: Any) -> N
     assert "- Pushed by: @cat" in r.out
 
 
-def test_no_reason_and_no_status_token(tmp_path: Path, monkeypatch: Any) -> None:
+def test_no_reason_and_no_status(tmp_path: Path, monkeypatch: Any) -> None:
     pull = Pull(
         14,
         "cat",
@@ -169,12 +177,13 @@ def test_no_reason_and_no_status_token(tmp_path: Path, monkeypatch: Any) -> None
         commits=[{"author": {"login": "cat", "type": "User"}, "committer": None}],
     )
     g = matched_org(tmp_path, monkeypatch)
-    g.add_pull("github-access", pull)
     g.comments[("github-access", 14)] = [
         {"id": 5, "body": "<!-- access-approval -->\nold", "user": {"login": "b", "type": "Bot"}}
     ]
-    root = make_repo(tmp_path / "repo", NOC, {**NOC, "teams/demo.yaml": CAT_MAINT})
-    r = run("cli", ["approval", "14", "HEAD"], root, g, monkeypatch, env={"STATUS_TOKEN": ""})
+    root = make_repo(tmp_path / "repo", NOC, {**NOC, "teams/demo.yaml": CAT_MAINT}, commit_head=True)
+    pull.head_sha = git(root, "rev-parse", "HEAD")
+    g.add_pull("github-access", pull)
+    r = run("cli", ["approval", "14", "HEAD~1", pull.head_sha], root, g, monkeypatch)
     assert r.code == 1
     assert r.out.endswith("\nAdd a line `Reason: <why>` to the pull request description.\n")
     assert r.writes[0].startswith("PATCH /repos/test-org/github-access/issues/comments/5 ")
@@ -183,15 +192,7 @@ def test_no_reason_and_no_status_token(tmp_path: Path, monkeypatch: Any) -> None
 
 def test_new_product_goes_to_the_backup_team(tmp_path: Path, monkeypatch: Any) -> None:
     newp = PILOT.replace("pilot", "newp")
-    pull = Pull(
-        15,
-        "access-bot[bot]",
-        "Bot",
-        bot_body("eve"),
-        files=["teams/newp.yaml"],
-        commits=BOT_COMMITS,
-        requested=["owner1"],
-    )
+    pull = app_pull(15, "eve", files=["teams/newp.yaml"], requested=["owner1"])
     r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/newp.yaml": newp}, pull)
     assert "| `teams/newp.yaml` | backup team: @godc, @owner1 | waiting |" in r.out
     assert "- Access goes up for: @ann, @eve" in r.out
@@ -234,3 +235,112 @@ def test_arguments_are_checked(tmp_path: Path, monkeypatch: Any, argv: list[str]
     r = run("cli", argv, make_repo(tmp_path, NOC), FakeGitHub(), monkeypatch)
     assert r.code == 2
     assert r.writes == []
+
+
+# ------------------------------------------------------------ the commit judged
+
+
+def test_an_approval_of_an_earlier_push_does_not_count(tmp_path: Path, monkeypatch: Any) -> None:
+    reviews = [{"user": {"login": "ann"}, "state": "APPROVED", "commit_id": "0" * 40}]
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": KOFI}, bot_pull(11, "kofi", reviews=reviews))
+    assert r.out == WAITING_KOFI
+    assert g.statuses[0]["state"] == "failure"
+
+
+def test_a_pull_request_that_moved_on_is_not_judged(tmp_path: Path, monkeypatch: Any) -> None:
+    """The event's head SHA is not the pull request's head any more: nothing is posted, the newer run decides."""
+    g = matched_org(tmp_path, monkeypatch)
+    root = make_repo(tmp_path / "repo", NOC, {**NOC, "teams/demo.yaml": KOFI}, commit_head=True)
+    old = git(root, "rev-parse", "HEAD")
+    g.add_pull("github-access", bot_pull(11, "kofi", head_sha="f" * 40))
+    r = run("cli", ["approval", "11", "HEAD~1", old, "--status"], root, g, monkeypatch)
+    assert r.code == 1
+    assert r.out.startswith(f"Pull request #11 has moved on from {old} to {'f' * 40}")
+    assert r.writes == []
+    assert g.statuses == []
+
+
+def test_the_files_are_read_at_the_commit_judged(tmp_path: Path, monkeypatch: Any) -> None:
+    """Whatever the working tree holds, approval reads teams/ at HEAD_SHA."""
+    g = matched_org(tmp_path, monkeypatch)
+    root = make_repo(tmp_path / "repo", NOC, {**NOC, "teams/demo.yaml": KOFI}, commit_head=True)
+    sha = git(root, "rev-parse", "HEAD")
+    (root / "teams" / "demo.yaml").write_text(EVE_DEV)  # not committed: must not be judged
+    g.add_pull("github-access", bot_pull(11, "kofi", head_sha=sha))
+    r = run("cli", ["approval", "11", "HEAD~1", sha, "--status"], root, g, monkeypatch)
+    assert r.out == WAITING_KOFI
+    assert g.statuses[0]["sha"] == sha
+
+
+# ------------------------------------------------------------ who asked: never from editable text
+
+
+def test_the_description_does_not_say_who_asked(tmp_path: Path, monkeypatch: Any) -> None:
+    """The App's pull request says "Requested by @ann" (an admin), but eve opened the request: eve asked."""
+    pull = bot_pull(12, "eve")
+    pull.body = bot_body("ann")
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert "- Asked by @eve" in r.out
+    assert "approved automatically" not in r.out
+    assert g.statuses[0]["state"] == "failure"
+
+
+def test_another_bot_is_not_the_app(tmp_path: Path, monkeypatch: Any) -> None:
+    pull = Pull(
+        12, "evil[bot]", "Bot", bot_body("ann"), files=["teams/demo.yaml"], head_ref="request-5", request_author="ann"
+    )
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert "- Asked by @evil[bot]" in r.out
+    assert g.statuses[0]["state"] == "failure"
+
+
+def test_a_fork_branch_named_like_a_request_is_not_one(tmp_path: Path, monkeypatch: Any) -> None:
+    pull = bot_pull(12, "ann", head_repo="someone/github-access")
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert "approved automatically" not in r.out
+    assert g.statuses[0]["state"] == "failure"
+
+
+@pytest.mark.parametrize(
+    "commit",
+    [
+        {"author": {"login": "ann", "type": "User"}, "committer": {"login": "ann", "type": "User"}},
+        # A person's commit with the App's name and email: GitHub links it to the App, but cannot verify it.
+        {
+            "author": {"login": APP, "type": "Bot"},
+            "committer": {"login": APP, "type": "Bot"},
+            "commit": {"verification": {"verified": False, "reason": "unsigned"}},
+        },
+        {"author": None, "committer": None, "commit": {"verification": {"verified": False}}},
+    ],
+    ids=["a person", "forged App author", "no account"],
+)
+def test_a_commit_the_app_did_not_make_makes_it_a_persons_pull_request(
+    tmp_path: Path, monkeypatch: Any, commit: dict[str, Any]
+) -> None:
+    """ann's request would be automatic; with someone else's commit on the branch it needs a reviewer."""
+    pull = bot_pull(12, "ann", commits=[*BOT_COMMITS, commit])
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert "approved automatically" not in r.out
+    assert "- Pushed by: the bot only" not in r.out
+    assert g.statuses[0]["state"] == "failure"
+
+
+def test_the_apps_own_request_is_automatic(tmp_path: Path, monkeypatch: Any) -> None:
+    r, g = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, bot_pull(12, "ann"))
+    assert "nobody needed: admin @ann adds @eve" in r.out
+    assert g.statuses[0]["state"] == "success"
+
+
+def test_a_persons_requested_by_line_is_ignored(tmp_path: Path, monkeypatch: Any) -> None:
+    pull = Pull(
+        13,
+        "cat",
+        "User",
+        bot_body("ann"),
+        files=["teams/demo.yaml"],
+        commits=[{"author": {"login": "cat", "type": "User"}, "committer": {"login": "web-flow"}}],
+    )
+    r, _ = approve(tmp_path, monkeypatch, {**NOC, "teams/demo.yaml": EVE_DEV}, pull)
+    assert "- Asked by @cat" in r.out
+    assert "approved automatically" not in r.out

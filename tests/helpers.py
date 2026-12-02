@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fake_github import FakeGitHub
+from fake_github import FakeGitHub, Pull
 
 CONFIG = """\
 org: test-org
@@ -135,8 +135,14 @@ outside_collaborators:
 
 
 BOTH = {"teams/demo.yaml": DEMO, "teams/pilot.yaml": PILOT}
+APP = "access-bot[bot]"
+# A commit the App made through the API: authored by the App and verified by GitHub.
 BOT_COMMITS = [
-    {"author": {"login": "access-bot[bot]", "type": "Bot"}, "committer": {"login": "web-flow", "type": "User"}}
+    {
+        "author": {"login": APP, "type": "Bot"},
+        "committer": {"login": APP, "type": "Bot"},
+        "commit": {"verification": {"verified": True, "reason": "valid"}},
+    }
 ]
 
 
@@ -158,6 +164,12 @@ def bot_body(who: str, n: int = 5) -> str:
         f"**change**\n\nRequested by @{who}: join as a developer.\n\nReason: x\n\n> x\n\n"
         f"Request: test-org/access-requests#{n}\n\n---\nnote"
     )
+
+
+def app_pull(number: int, who: str, request: int = 5, **kw: Any) -> Pull:
+    """A pull request the App opened for request issue `request`, which `who` opened. Only the App committed."""
+    kw.setdefault("commits", BOT_COMMITS)
+    return Pull(number, APP, "Bot", bot_body(who, request), head_ref=f"request-{request}", request_author=who, **kw)
 
 
 def drift_org(n_members: int = 20) -> FakeGitHub:
@@ -260,6 +272,7 @@ def run(
         "GITHUB_STEP_SUMMARY": str(summary),
         "GITHUB_RUN_ID": "123",
         "GITHUB_SERVER_URL": "https://github.com",
+        "APP_SLUG": "access-bot",
         **(env or {}),
     }.items():
         monkeypatch.setenv(k, v)

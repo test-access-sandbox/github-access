@@ -15,7 +15,15 @@ from typing import Any
 from .changes import admins, lost_admin, lowered, membership_only, raised
 from .github import GitHubClient, path
 from .model import RANK, Config, Files, access_of, admins_of, files_at
-from .notify import request_of
+from .origin import app_made, by_app, login_of, request_of
+
+
+def trusted_asker(by_app: bool, app_only: bool, author: str, requester: str | None, pushers: set[str]) -> str | None:
+    """Whose request this is, when that is certain: the author of the request issue, for a pull request only the
+    App wrote; the author of a person's pull request, when nobody else pushed to it. Otherwise None."""
+    if by_app:
+        return requester if app_only else None
+    return author if pushers <= {author} else None
 
 
 def automatic(
@@ -25,24 +33,19 @@ def automatic(
     files: Files,
     has_reason: bool,
     gaining: set[str],
-    pr: dict[str, Any],
-    asked_by: str | None,
-    pushers: set[str],
+    trusted: str | None,
 ) -> str:
     """Why this change needs no reviewer, or "" when it does. Low risk only:
     - it changes only who is in the teams of existing product files, nothing else in the repository, and
     - nobody's access changes, or someone leaves, or
     - a product admin removes other people (not another admin's Admin: that needs a reviewer), or
-    - a product admin adds other people at Write or lower: never themselves, never Maintain or Admin.
-    Who asked is trusted only when nobody else pushed: the author of a person's pull request, or the
-    "Requested by" line of a pull request only the bot has touched."""
+    - a product admin adds other people at Write or lower: never themselves, never Maintain or Admin, never
+      into an `-admins` team.
+    `trusted` is who asked, when that is certain (see `trusted_asker`)."""
     if not products or other or not has_reason:
         return ""
     if not all(p in before and p in files and membership_only(before[p], files[p]) for p in products):
         return ""
-    author = pr["user"]["login"].lower()
-    by_bot = pr["user"].get("type") == "Bot" or author.endswith("[bot]")
-    trusted = (asked_by if by_bot and not pushers else None) if by_bot else (author if pushers <= {author} else None)
     is_admin = bool(trusted) and all(trusted in admins_of(before[p]) for p in products)
     if not gaining:
         losing = lowered(before, files)
@@ -76,46 +79,60 @@ class Approval:
     ok: bool
     text: str  # the markdown posted on the pull request
     ask: list[str]  # who to request a review from
-    pr: dict[str, Any]  # the pull request as read at the start, so the status goes on the commit judged
+    pr: dict[str, Any]  # the pull request as read at the start
+    moved: bool = False  # the pull request's head is no longer the commit this run was asked to judge
 
 
-def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, root: str) -> Approval:
-    """Who may approve PR n, and whether one of them has."""
+def approval(cfg: Config, files: Files, n: int, base: str, head: str, gh: GitHubClient, root: str) -> Approval:
+    """Who may approve PR n at commit `head`, and whether one of them has. `files` are the files at `head`."""
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
     pr: dict[str, Any] = gh.get(path("repos", org, repo, "pulls", n))
+    if pr["head"]["sha"] != head:
+        text = f"Pull request #{n} has moved on from {head} to {pr['head']['sha']}: the run for that push judges it."
+        return Approval(False, text, [], pr, moved=True)
     before = files_at(root, base)
     paths = [f["filename"] for f in gh.paginate(path("repos", org, repo, "pulls", n, "files"))]
     products = sorted({p for p in paths if re.fullmatch(r"teams/[^/]+\.yaml", p)})
     other = sorted(p for p in paths if p not in products)
 
-    _, asked_by = request_of(cfg, pr)
-    asked_by = asked_by.lower() if asked_by else None
-    requester = (asked_by or pr["user"]["login"]).lower()
+    author = login_of(pr["user"])
+    from_app = by_app(cfg, pr)
+    number, asked_by = request_of(gh, cfg, pr)
+    requester = asked_by or author
     pushers: set[str] = set()
-    for c in gh.paginate(path("repos", org, repo, "pulls", n, "commits")):
+    unlinked = False  # a commit by an email address no GitHub account claims
+    commits = gh.paginate(path("repos", org, repo, "pulls", n, "commits"))
+    for c in commits:
+        if app_made(cfg, c):
+            continue
         for k in ("author", "committer"):
-            if c.get(k) and c[k].get("type") != "Bot" and c[k]["login"] != "web-flow":
-                pushers.add(c[k]["login"].lower())
+            who = login_of(c.get(k))
+            if who and who != "web-flow":
+                pushers.add(who)
+            elif not who and k == "author":
+                unlinked = True
+    app_only = not pushers and not unlinked
+    trusted = None if unlinked else trusted_asker(from_app, app_only, author, asked_by, pushers)
     gaining = raised(before, files)
     conflicted = {requester} | pushers | gaining
 
+    # Only reviews of the commit judged: an approval of an earlier push does not approve what came after it.
     latest: dict[str, str] = {}
     for rv in gh.paginate(path("repos", org, repo, "pulls", n, "reviews")):
-        if rv["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-            latest[rv["user"]["login"].lower()] = rv["state"]
-    approved = {u for u, s in latest.items() if s == "APPROVED"}
+        if rv.get("commit_id") == head and rv["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[login_of(rv.get("user"))] = rv["state"]
+    approved = {u for u, s in latest.items() if s == "APPROVED" and u}
     backup_team = cfg.get("backup_team")
     backup = (
-        {m["login"].lower() for m in gh.paginate(path("orgs", org, "teams", backup_team, "members"))}
-        if backup_team
-        else set()
+        {login_of(m) for m in gh.paginate(path("orgs", org, "teams", backup_team, "members"))} if backup_team else set()
     )
 
     body = pr.get("body") or ""
-    has_reason = bool(asked_by) or bool(re.search(r"^Reason:\s*\S", body, re.M | re.I))
+    has_reason = (from_app and number is not None and asked_by is not None) or bool(
+        re.search(r"^Reason:\s*\S", body, re.M | re.I)
+    )
 
-    auto = automatic(products, other, before, files, has_reason, gaining, pr, asked_by, pushers)
-
+    auto = automatic(products, other, before, files, has_reason, gaining, trusted)
     rows: list[str] = []
     ok, ask = has_reason, set[str]()
     for p in products if not auto else ():
@@ -130,7 +147,7 @@ def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, roo
             f"{', '.join('@' + g for g in got) or 'waiting'} |"
         )
     if other:
-        eligible = backup - conflicted - {pr["user"]["login"].lower()}
+        eligible = backup - conflicted - {author}
         got = sorted(approved & eligible)
         ok = ok and bool(got)
         ask |= set() if got else eligible
@@ -145,12 +162,13 @@ def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, roo
         rows.append(f"| {', '.join(f'`{p}`' for p in products)} | nobody needed: {auto} | approved automatically |")
 
     blocked = sorted(approved & conflicted)
+    pushed = ["@" + p for p in sorted(pushers)] + (["an author with no GitHub account"] if unlinked else [])
     lines = [
         f"### Independent approval: {'passed' if ok else 'waiting'}",
         "",
         f"- Asked by @{requester}",
         f"- Access goes up for: {', '.join('@' + g for g in sorted(gaining)) or 'nobody'}",
-        f"- Pushed by: {', '.join('@' + p for p in sorted(pushers)) or 'the bot only'}",
+        f"- Pushed by: {', '.join(pushed) or 'the bot only'}",
         "",
         "| Changed | Who may approve | Approved by |",
         "| --- | --- | --- |",
@@ -164,4 +182,4 @@ def approval(cfg: Config, files: Files, n: int, base: str, gh: GitHubClient, roo
             f"Not counted: {', '.join('@' + b for b in blocked)} asked for, pushed to, or gains access "
             f"from this change, so cannot approve it.",
         ]
-    return Approval(ok, "\n".join(lines), sorted(ask - {pr["user"]["login"].lower()}), pr)
+    return Approval(ok, "\n".join(lines), sorted(ask - {author}), pr)

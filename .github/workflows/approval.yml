@@ -15,7 +15,6 @@ on:
 
 permissions:
   contents: read
-  statuses: write
 
 concurrency:
   group: approval-${{ github.event.pull_request.number }}
@@ -49,16 +48,21 @@ jobs:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          # Only this repository, and only what the check needs: read the pull request, comment on it,
-          # request reviews, and read the backup team's members. The status uses the workflow's own token.
-          repositories: ${{ github.event.repository.name }}
+          # Only what the check needs: read the pull request and comment on it, request reviews, post the
+          # independent-approval status (from this App, so branch protection can require it from this App
+          # only), read the backup team's members, and read who opened the request issue.
+          repositories: ${{ github.event.repository.name }},${{ vars.REQUEST_REPO || 'access-requests' }}
           permission-pull-requests: write
           permission-issues: write
+          permission-statuses: write
           permission-members: read
 
       - name: Check the approval and post the independent-approval status
-        run: python scripts/access.py approval "$PR_NUMBER" HEAD
+        run: python scripts/access.py approval "$PR_NUMBER" HEAD "$HEAD_SHA" --status
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          STATUS_TOKEN: ${{ github.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # The commit this event is about: judged, and the status goes on it. If the pull request has moved
+          # on, this run posts nothing; the run for the newer push decides.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}

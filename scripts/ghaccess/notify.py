@@ -2,21 +2,12 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
-from typing import Any
 
 from .changes import lowered, raised
 from .github import GitHubClient, path
 from .model import PLAN_MARK, WORD, Config, Files, access_of, files_at, mode_of
-
-
-def request_of(cfg: Config, pr: dict[str, Any]) -> tuple[int | None, str | None]:
-    """The request issue a pull request came from, and who asked: (number, login) or (None, None)."""
-    body = pr.get("body") or ""
-    m = re.search(rf"Request: {re.escape(cfg['org'])}/{re.escape(cfg['request_repo'])}#(\d+)", body)
-    who = re.search(r"Requested by @([A-Za-z0-9-]+)", body)
-    return (int(m.group(1)), who.group(1) if who else None) if m else (None, None)
+from .origin import request_of
 
 
 def tell(
@@ -97,7 +88,7 @@ def notify_applied(gh: GitHubClient, cfg: Config, files: Files, sha: str, failed
     """After apply on a merge: tell each request the merge came from what the requester has now."""
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
     for pr in gh.get(path("repos", org, repo, "commits", sha, "pulls")) or []:
-        number, login = request_of(cfg, pr)
+        number, login = request_of(gh, cfg, pr)
         if not number:
             continue
         if failed:
@@ -117,7 +108,7 @@ def declined(gh: GitHubClient, cfg: Config, n: int) -> None:
     pr = gh.get(path("repos", org, repo, "pulls", n))
     if pr.get("merged_at"):
         return
-    number, _ = request_of(cfg, pr)
+    number, _ = request_of(gh, cfg, pr)
     if not number:
         return
     # Comments have created_at; reviews have submitted_at instead.

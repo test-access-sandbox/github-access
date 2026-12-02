@@ -70,9 +70,11 @@ def auto(
     before: Files = BASE,
     has_reason: bool = True,
 ) -> str:
-    from ghaccess.approval import automatic
+    from ghaccess.approval import automatic, trusted_asker
 
-    return automatic([P], list(other), before, files, has_reason, raised(before, files), pr, asked_by, set(pushers))
+    by_app = pr["user"].get("type") == "Bot"
+    trusted = trusted_asker(by_app, not pushers, pr["user"]["login"], asked_by, set(pushers))
+    return automatic([P], list(other), before, files, has_reason, raised(before, files), trusted)
 
 
 # The 16 cases of the original test_auto.py, with the reason each passing case gives.
@@ -165,8 +167,8 @@ def test_admin_cannot_raise_themselves() -> None:
 def test_new_or_removed_product_file_needs_a_reviewer() -> None:
     from ghaccess.approval import automatic
 
-    assert automatic([P], [], {}, BASE, True, set(), BOT, "ann", set()) == ""
-    assert automatic([P], [], BASE, {}, True, set(), BOT, "ann", set()) == ""
+    assert automatic([P], [], {}, BASE, True, set(), "ann") == ""
+    assert automatic([P], [], BASE, {}, True, set(), "ann") == ""
 
 
 def test_any_other_change_to_the_file_needs_a_reviewer() -> None:

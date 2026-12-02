@@ -54,13 +54,19 @@ class Pull:
     head_ref: str = ""
     state: str = "open"
     title: str = ""
+    head_repo: str | None = None  # owner/name of the head branch's repository; None: the same repository
+    request_author: str | None = None  # opens issue N of access-requests for a `request-N` branch
 
     def json(self, repo: str, org: str) -> dict[str, Any]:
         return {
             "number": self.number,
             "user": {"login": self.user, "type": self.user_type},
             "body": self.body,
-            "head": {"sha": self.head_sha, "ref": self.head_ref},
+            "head": {
+                "sha": self.head_sha,
+                "ref": self.head_ref,
+                "repo": {"full_name": self.head_repo or f"{org}/{repo}"},
+            },
             "merged_at": self.merged_at,
             "html_url": f"https://github.com/{org}/{repo}/pull/{self.number}",
             "title": self.title,
@@ -105,7 +111,15 @@ class FakeGitHub:
 
     def add_pull(self, repo: str, pull: Pull) -> Pull:
         self.pulls[(repo, pull.number)] = pull
+        m = re.fullmatch(r"request-(\d+)", pull.head_ref)
+        if pull.request_author and m:
+            self.add_issue("access-requests", int(m.group(1)), pull.request_author)
         return pull
+
+    def add_issue(self, repo: str, n: int, author: str, labels: tuple[str, ...] = ("access-request",)) -> None:
+        issue = self.issues.setdefault((repo, n), {})
+        issue.update(number=n, user={"login": author, "type": "User"}, state="open")
+        issue.setdefault("labels", list(labels))
 
     def writes(self) -> list[Call]:
         return [c for c in self.calls if c.method != "GET" and c.path != "/graphql"]
@@ -410,6 +424,12 @@ class FakeGitHub:
         self.issues.setdefault((repo, int(n)), {})["labels"] = body["labels"]
         return 200, [{"name": x} for x in body["labels"]]
 
+    def get_issue(self, owner: str, repo: str, n: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
+        issue = self.issues.get((repo, int(n)))
+        if not issue or "user" not in issue:
+            return 404, {"message": "Not Found"}
+        return 200, dict(issue, labels=[{"name": x} for x in issue.get("labels", [])])
+
     def patch_issue(self, owner: str, repo: str, n: str, *, body: Any, query: dict[str, str]) -> tuple[int, Any]:
         self.issues.setdefault((repo, int(n)), {}).update(body)
         return 200, {"number": int(n)}
@@ -463,6 +483,7 @@ ROUTES: list[tuple[str, str]] = [
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)/comments", "post_comment"),
     (rf"/repos/{SEG}/{SEG}/issues/comments/(\d+)", "patch_comment"),
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)/labels", "put_labels"),
+    (rf"/repos/{SEG}/{SEG}/issues/(\d+)", "get_issue"),
     (rf"/repos/{SEG}/{SEG}/issues/(\d+)", "patch_issue"),
     (rf"/repos/{SEG}/{SEG}/statuses/{SEG}", "post_status"),
     (rf"/repos/{SEG}/{SEG}/commits/{SEG}/pulls", "get_commit_pulls"),

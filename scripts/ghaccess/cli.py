@@ -4,9 +4,10 @@
   python scripts/access.py plan [--comment-pr N] what apply would change; optionally posted on PR N
   python scripts/access.py apply [--notify SHA]  make GitHub match the files; tell the requester
   python scripts/access.py declined N            PR N was closed unmerged; tell the requester why
-  python scripts/access.py approval N BASE_SHA   PR N has an approval from someone allowed to give it
+  python scripts/access.py approval N BASE HEAD  PR N, at commit HEAD, has an approval that counts
 
-plan, apply, declined and approval need GH_TOKEN: an installation token of the access App.
+plan, apply, declined and approval need GH_TOKEN: an installation token of the access App. APP_SLUG (or
+config.yaml `app_slug`) names the App, so its own pull requests are told apart from people's.
 
 Who approves: the people in the product's `-admins` team, as the file is on main. Never the person who
 asked, anyone who pushed to the pull request, or anyone whose access goes up. When no admin is left, the
@@ -21,11 +22,12 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
 import sys
 
 from .approval import approval
 from .github import GitHubClient, Transport, path
-from .model import APPROVAL_MARK, GIT_REF, PLAN_MARK, Config, load, normalize
+from .model import APPROVAL_MARK, GIT_REF, PLAN_MARK, Config, files_at, load, normalize
 from .notify import declined, notify_applied
 from .plan import apply, markdown, plan
 from .rules import check
@@ -58,9 +60,11 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--notify", type=sha, metavar="SHA", help="tell the requests merged in commit SHA")
     de = sub.add_parser("declined", help="PR N was closed unmerged: tell the requester why")
     de.add_argument("pr", type=int, metavar="N")
-    av = sub.add_parser("approval", help="PR N has an approval from someone allowed to give it")
+    av = sub.add_parser("approval", help="PR N, at commit HEAD, has an approval from someone allowed to give it")
     av.add_argument("pr", type=int, metavar="N")
-    av.add_argument("base", type=git_ref, metavar="BASE_SHA", help="the git ref of main, e.g. HEAD")
+    av.add_argument("base", type=git_ref, metavar="BASE", help="the git ref of main, e.g. HEAD")
+    av.add_argument("head", type=sha, metavar="HEAD_SHA", help="the commit judged: the event's head SHA")
+    av.add_argument("--status", action="store_true", help="post the independent-approval commit status on HEAD_SHA")
     return p
 
 
@@ -93,6 +97,11 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
     args = parser().parse_args(argv)
     root = root or ROOT
     cfg, files = load(root)
+    if args.command == "approval":
+        try:  # the files of the commit judged, whatever is in the working tree
+            files = files_at(root, args.head, normalized=False)
+        except subprocess.CalledProcessError:
+            sys.exit(f"git can't read commit {args.head}: fetch it first.")
     errs = check(cfg, files)
     if args.command == "check":
         if errs:
@@ -108,22 +117,21 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
     org, repo = cfg["org"], cfg.get("access_repo", "github-access")
 
     if args.command == "approval":
-        result = approval(cfg, files, args.pr, args.base, gh, root)
+        result = approval(cfg, files, args.pr, args.base, args.head, gh, root)
         print(result.text)
         summary(result.text)
+        if result.moved:
+            return 1  # nothing posted: the newer push has its own run
         upsert_comment(gh, cfg, args.pr, APPROVAL_MARK, f"{APPROVAL_MARK}\n{result.text}")
         if not result.ok and result.ask:
             requested = path("repos", org, repo, "pulls", args.pr, "requested_reviewers")
             already = {u["login"].lower() for u in gh.get(requested)["users"]}
             if not already & set(result.ask):
                 gh.request("POST", requested, {"reviewers": result.ask[:10]}, ok=(422,))
-        # The result is a commit status named independent-approval, posted with the workflow's own token so
-        # branch protection can require it from GitHub Actions only. A status of the same name is replaced on
-        # every run, unlike a job result, where an early failure would stay next to a later success.
-        # On the head commit read at the start, the one judged: a later push starts its own run.
-        head = result.pr["head"]["sha"]
-        status_token = os.environ.get("STATUS_TOKEN")
-        if status_token:
+        # The result is a commit status named independent-approval on the commit judged, posted with the App's
+        # token so branch protection can require it from the access App only: a workflow's GITHUB_TOKEN can't
+        # fake it. A status of the same name is replaced on every run, unlike a job result.
+        if args.status:
             server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
             run = f"{server}/{org}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
             desc = (
@@ -131,9 +139,9 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
                 if result.ok
                 else "Waiting for an approval that counts (see comment)"
             )
-            gh.with_token(status_token).request(
+            gh.request(
                 "POST",
-                path("repos", org, repo, "statuses", head),
+                path("repos", org, repo, "statuses", args.head),
                 {
                     "state": "success" if result.ok else "failure",
                     "context": "independent-approval",
@@ -142,7 +150,7 @@ def main(argv: list[str] | None = None, *, root: str | None = None, transport: T
                 },
             )
         elif not result.ok:
-            return 1  # run by hand without a status token: report through the exit code
+            return 1  # run by hand: report through the exit code
 
     elif args.command == "plan":
         the_plan = plan(cfg, files, gh)
