@@ -114,8 +114,9 @@ ADMINS_LEVELS = ("read", "triage", "write")  # what product admins may get on th
 
 
 def admins_level(cfg: Config) -> str:
-    """config.yaml `admins_on_access_repo`: the product admins' level on the access repository (default read)."""
-    return str(cfg.get("admins_on_access_repo") or "read")
+    """config.yaml `admins_on_access_repo`: the product admins' level on the access repository. Default triage:
+    they can review and close (decline) pull requests, but not push."""
+    return str(cfg.get("admins_on_access_repo") or "triage")
 
 
 def mode_of(d: ProductFile) -> str:

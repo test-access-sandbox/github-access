@@ -156,7 +156,7 @@ def test_diff_is_pure() -> None:
                 "demo-admins": "admin",
             },
             "access-requests": {"everyone": "pull"},
-            "github-access": {"demo-admins": "pull", "iam": "admin"},  # iam above Write: never lowered
+            "github-access": {"demo-admins": "triage", "iam": "admin"},  # iam above Write: never lowered
         },
         direct={"demo-api": {"bob-ext": "write"}, "demo-infra": {}, "demo-web": {}},
         invites={"demo-api": {}, "demo-infra": {}, "demo-web": {"dave-ext": 9}},
@@ -230,7 +230,7 @@ def scale_org(teams: int, repos: int, members: int, products: int) -> tuple[Fake
             if r != rs[2]:
                 perms[f"{name}-developers"] = "push"
             g.add_repo(r, teams=perms)
-        g.repos["github-access"].teams[f"{name}-admins"] = "pull"
+        g.repos["github-access"].teams[f"{name}-admins"] = "triage"
     g.repos["github-access"].teams["iam"] = "push"
     return g, files
 
@@ -266,19 +266,19 @@ def test_team_and_repo_lookups_are_batched() -> None:
     assert "missing" in body
 
 
-def test_admins_read_the_access_repo_and_the_backup_team_writes(tmp_path: Path, monkeypatch: Any) -> None:
-    """Write on the access repository lets a branch's workflow use the App's key: admins get Read only."""
+def test_admins_triage_the_access_repo_and_the_backup_team_writes(tmp_path: Path, monkeypatch: Any) -> None:
+    """Write lets a branch's workflow use the App's key: admins get Triage, to review and to close (decline)."""
     out = run("cli", ["plan"], make_repo(tmp_path, BOTH), drift_org(), monkeypatch).out
-    assert "- Give `demo-admins` Read on `github-access` (now Write)\n" in out
-    assert "- Give `pilot-admins` Read on `github-access`\n" in out
+    assert "- Give `demo-admins` Triage on `github-access` (now Write)\n" in out
+    assert "- Give `pilot-admins` Triage on `github-access`\n" in out
     assert "- Give `iam` Write on `github-access`\n" in out
 
 
 def test_admins_level_on_the_access_repo_is_a_setting(tmp_path: Path, monkeypatch: Any) -> None:
     root = make_repo(tmp_path, BOTH)
-    (root / "config.yaml").write_text(CONFIG + "admins_on_access_repo: triage\n")
+    (root / "config.yaml").write_text(CONFIG + "admins_on_access_repo: read\n")
     out = run("cli", ["plan"], root, drift_org(), monkeypatch).out
-    assert "- Give `demo-admins` Triage on `github-access` (now Write)\n" in out
+    assert "- Give `demo-admins` Read on `github-access` (now Write)\n" in out
     (root / "config.yaml").write_text(CONFIG + "admins_on_access_repo: admin\n")
     r = run("cli", ["check"], root, drift_org(), monkeypatch)
     assert r.code == 1

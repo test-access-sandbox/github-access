@@ -65,9 +65,9 @@ def desired(
             managed.add(oc["repository"])
             modes[oc["repository"]] = mode
     teams[cfg["everyone_team"]] = DesiredTeam(None, set(org_members), {cfg["request_repo"]: "pull"}, "enforce")
-    # Admins review their product's pull requests on the access repository. independent-approval reads the
-    # reviews through the API, so Read is enough. Write would let them push branches, and a branch's workflow
-    # could use the App's key or post a status: never more than the config says (default read).
+    # Admins review their product's pull requests on the access repository, and decline them by closing them.
+    # Triage allows both. Write would let them push branches, and a branch's workflow could use the App's key
+    # or post a status: never more than the config says (default triage).
     if cfg.get("access_repo"):
         level = LEVEL[admins_level(cfg)]
         for name, dt in teams.items():

@@ -9,7 +9,7 @@ on the next run.
 ## How a change happens
 
 1. Someone fills in a form in [access-requests](https://github.com/test-access-sandbox/access-requests/issues/new/choose).
-   That is the only way in for product teams: product admins can read this repository and review here, but not
+   That is the only way in for product teams: product admins can review and close pull requests here, but not
    push to it. Pull requests from forks don't pass (`checks` and `independent-approval` need the App's key,
    which fork runs never get). Only the backup team (`backup_team`) pushes here, for changes the forms don't
    cover, with a `Reason:` line in the description.
@@ -111,7 +111,7 @@ The workflows need:
 
   The trade-off: a pull request's workflow comes from its own branch, so whoever can push a branch here can
   change `checks` or `approval` in a pull request and reach the key. That is why only the backup team and the
-  App may write to this repository (product admins get Read: config.yaml `admins_on_access_repo`), and why the
+  App may write to this repository (product admins get Triage: config.yaml `admins_on_access_repo`), and why the
   App has no Workflows permission, so it can't change workflows. The environment stops a branch push from
   using the key outside a pull request. Moving those jobs to `pull_request_target` would let the environment
   allow `main` only, at the cost of a trigger that needs great care; not done here. Each run in an environment
@@ -124,7 +124,7 @@ The workflows need:
   `GITHUB_TOKEN` can't post a passing status; no required approval count (independent-approval decides; it
   reads reviews through the API, so reviewers need only Read); code owner review on; no bypass but the backup
   team.
-- team access to this repository, which `apply` keeps: the backup team Write (or more), product admins Read.
+- team access to this repository, which `apply` keeps: the backup team Write (or more), product admins Triage (review, and decline by closing).
 
 ## Development
 
